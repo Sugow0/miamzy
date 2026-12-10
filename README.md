@@ -48,7 +48,7 @@ La base `miamzy_test` est créée toute seule. Les tests vident les tables : ils
 |---|---|
 | [`contracts/openapi.yaml`](contracts/openapi.yaml) | le contrat de l'API |
 | [`DECISIONS.md`](DECISIONS.md) | chaque choix, ses alternatives et ses limites |
-| [`preuves/`](preuves) | preuves rejouables, par étape du TP |
+| [`preuves/`](preuves) | preuves rejouables, par étape du TP (sortie texte et image) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | flux de travail et conventions |
 | [`CONTRIBUTING-AGENT.md`](CONTRIBUTING-AGENT.md) | consignes pour les agents |
 

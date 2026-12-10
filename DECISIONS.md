@@ -1,5 +1,24 @@
 # Journal de décisions
 
+**Langage :** TypeScript 5.9 (runtime Bun 1.3) · **Framework :** Hono 4.13 · **Base :** PostgreSQL 18 (Docker)
+
+## Synthèse par étape
+
+Chaque ligne renvoie à l'entrée détaillée (chiffres, vérifications, limites) plus bas.
+
+| Étape | Ce qu'on a décidé | Pourquoi | Ce qu'on a écarté | Détail |
+|-------|-------------------|----------|-------------------|--------|
+| 0. Choisir et décrire | Contrat OpenAPI 3.1 commité avant le code. Bun + Hono, PostgreSQL, SQL brut. UUIDv7 comme seul identifiant, montants en centimes avec devise ISO 4217, dates UTC en ISO 8601. | Le contrat pilote le code. `UNIQUE` + `ON CONFLICT` pour l'idempotence. UUIDv7 ordonné dans le temps et non énumérable. Centimes exacts. | SQLite, `@hono/zod-openapi` (code d'abord), `int` + `public_id`, `float` / `money` / `numeric`, décalage `+2` codé en dur. | [D0](#d0--stack-étape-0) à [D3](#d3--prisma-pour-le-schéma-et-les-migrations) |
+| 1. Les cinq routes | 5 routes sous `/v1`, sans verbe dans l'URL. Validation dérivée du contrat (Ajv). Seed SQL : 20 restaurants, 5 000 commandes. Prix lus en base. | Le code ne peut pas dériver du contrat en silence. | Schémas recopiés dans le code, client Prisma pour les requêtes. | [D4](#d4--seed-étape-1), [D5](#d5--routes-de-létape-1--le-contrat-pilote-le-code) |
+| 2. Erreurs | Une seule classe `ApiError`, une seule forme `{"error": {code, message, details}}`. 400 si illisible, 422 si refusé. Jamais de 500 pour une entrée client. | Un seul point de fabrication garantit la forme unique. | Erreurs écrites route par route. | [D6](#d6--erreurs-étape-2) |
+| 3. Liste plafonnée | Curseur opaque, 20 par défaut, 100 au maximum, refus 400 au-delà. `LIMIT n + 1` au lieu de `COUNT(*)`. | Stable quand des commandes arrivent. La base ne lit que 21 lignes (`EXPLAIN ANALYZE`). | Numéro de page et `OFFSET`, troncature silencieuse. | [D7](#d7--pagination-étape-3) |
+| 4. Paiement rejouable | Clé `Idempotency-Key` fournie par le client, stockée en `UNIQUE`, sans expiration. Rejeu = même réponse. Sans clé = 400. Autre clé sur une commande payée = 409. | Seule la contrainte `UNIQUE` résiste à deux requêtes simultanées. | Cache Redis de 24 h, clé générée par le serveur, « chercher puis insérer ». | [D8](#d8--paiement-rejouable-étape-4) |
+| 5. Profil sans fuite | Liste blanche de colonnes (`id`, `firstName`, `createdAt`), `additionalProperties: false`, détecteur avec témoin positif. | Les données sensibles ne sont jamais lues en mémoire. | `SELECT *` puis retrait des champs, filtrage côté front. | [D9](#d9--profil-sans-fuite-étape-5) |
+| 6. Compteur à l'entrée | Seau de 60 jetons, recharge 1 par seconde, par IP, avant toute route. 429 + `Retry-After`. Avec 3 serveurs : compteur partagé (Redis). | Protéger la base, pas seulement le quota : 61 lectures pour 61 requêtes acceptées sur 200. | Fenêtre fixe, contrôle après la base, limite divisée par le nombre de serveurs. | [D10](#d10--limitation-de-débit-étape-6) |
+| 7. Évolution sans casse | Contrat 1.1.0 additif : `promoCode` optionnel, champs de remise présents seulement avec un code. Arrondi 0,5 vers le haut. | Aucune rupture pour les anciennes apps : 2 réponses refusées sur 102 par une app stricte, contre 102 sur 102 avant révision. | `v2`, renommer `totalCents`, champs de remise toujours présents (première version). | [D11](#d11--codes-promo-sans-casse-étape-7) |
+| 8. Filet de sécurité | 44 tests lancés par `bun run test`, base `_test` gardée, garde-fou du contrat actif. 4 sabotages volontaires. | Prouver que chaque test sait échouer, et vérifier lequel échoue. | Tests sur la base de développement, compter les rouges sans les lire. | [D12](#d12--filet-de-sécurité--les-tests-étape-8) |
+| Rendu | Preuve texte rejouable et image par étape, preuve de l'étape 0. | Lisible en soutenance, le texte reste la source. | Captures d'écran faites à la main. | [D13](#d13--preuves-en-image-et-preuve-de-létape-0-rendu) |
+
 ## D0 – Stack (étape 0)
 
 **Choix :** Bun + Hono, PostgreSQL 18 (Docker), SQL brut (`Bun.sql`), `bun test`.
@@ -297,3 +316,18 @@ ORDER BY id;
 - Les tests utilisent de petits jeux d'essai, pas le seed de 5 000 commandes : ils ne prouvent pas les performances (c'est le rôle de `preuves/etape-3/explain.txt`).
 - Aucune couverture mesurée : 44 tests ne garantissent pas que tout est testé.
 - Les tests de limitation de débit utilisent la route du profil comme cible : si cette route casse, ils cassent aussi (visible au sabotage 3).
+
+## D13 – Preuves en image et preuve de l'étape 0 (rendu)
+**Choix :** chaque étape a une image `preuves/etape-<n>/capture.png`, produite par `bash preuves/images.sh`. L'image rend avec [freeze](https://github.com/charmbracelet/freeze) le passage le plus parlant de `captures.txt` (pour l'étape 8 : les compteurs des tests verts et de chaque sabotage, avec les tests en échec). L'étape 0 a maintenant sa preuve texte (`preuves/etape-0/capturer.sh`) : le contrat est commité avant le code, versions 1.0.0 puis 1.1.0, migrations appliquées, aucune dérive du schéma, volume de la base.
+**Parce que :**
+- Une image se lit d'un coup d'œil dans une PR ou une soutenance ; le texte reste la source, cherchable et comparable avec `git diff`.
+- L'image est rendue **depuis le texte commité**, pas depuis une nouvelle exécution : elle montre les mêmes identifiants et les mêmes chiffres. Une seconde exécution aurait produit d'autres UUID et deux preuves contradictoires.
+**Outils :** `freeze` (outil Homebrew, pas une dépendance du projet) et `sips` (fourni avec macOS), qui ramène les images à 1 800 px de large : 3,8 Mo pour les neuf images au lieu de 12 Mo.
+**Écarté :** captures d'écran faites à la main (non rejouables) ; captures du navigateur par Chrome sans interface (ne couvrent ni les tests ni le SQL).
+**Limites assumées :**
+- Une image n'apporte aucune preuve de plus que le texte : c'est une mise en forme. La preuve reste le script et sa sortie.
+- `images.sh` ne tourne que sur macOS (`sips`) avec `freeze` installé.
+- L'étape 0 n'affiche pas les heures des commits : la réécriture des messages de commit (étapes 1 à 8) a remplacé les heures d'origine. Seul l'ordre des commits est prouvé.
+- La base de développement compte 5 003 commandes et non 5 000 : les scripts de preuve en créent.
+
+**Révisé le même jour.** La première version choisissait pour chaque étape le passage qui nous semblait le plus parlant. La relecture de l'énoncé a montré que trois images ne montraient pas la preuve demandée : une seule route à l'étape 1 (« une capture de chaque route »), le cas des envois en parallèle à l'étape 4 (« les 3 réponses côte à côte et la table des paiements ») et d'autres sections à l'étape 7 (« avec et sans code promo »). Les passages suivent maintenant l'énoncé : 5 images pour l'étape 1 (`capture-1.png` à `capture-5.png`), 3 pour l'étape 2 (trois erreurs différentes), et une seule pour les autres étapes.
