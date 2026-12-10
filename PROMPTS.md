@@ -1,4 +1,4 @@
-# Journal de prompts — Groupe : [noms à compléter]
+# Journal de prompts — Groupe : Corentin Buanga
 
 Ce journal retrace l'utilisation de l'assistant de code (Claude Code) pendant le TP, étape par étape. Chaque étape suit les trois rubriques de l'énoncé : ce qu'on a demandé à l'IA, ce qu'elle a bien fait, ce qu'on a dû corriger et pourquoi.
 
