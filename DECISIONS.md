@@ -297,3 +297,16 @@ ORDER BY id;
 - Les tests utilisent de petits jeux d'essai, pas le seed de 5 000 commandes : ils ne prouvent pas les performances (c'est le rôle de `preuves/etape-3/explain.txt`).
 - Aucune couverture mesurée : 44 tests ne garantissent pas que tout est testé.
 - Les tests de limitation de débit utilisent la route du profil comme cible : si cette route casse, ils cassent aussi (visible au sabotage 3).
+
+## D13 – Preuves en image et preuve de l'étape 0 (rendu)
+**Choix :** chaque étape a une image `preuves/etape-<n>/capture.png`, produite par `bash preuves/images.sh`. L'image rend avec [freeze](https://github.com/charmbracelet/freeze) le passage le plus parlant de `captures.txt` (pour l'étape 8 : les compteurs des tests verts et de chaque sabotage, avec les tests en échec). L'étape 0 a maintenant sa preuve texte (`preuves/etape-0/capturer.sh`) : le contrat est commité avant le code, versions 1.0.0 puis 1.1.0, migrations appliquées, aucune dérive du schéma, volume de la base.
+**Parce que :**
+- Une image se lit d'un coup d'œil dans une PR ou une soutenance ; le texte reste la source, cherchable et comparable avec `git diff`.
+- L'image est rendue **depuis le texte commité**, pas depuis une nouvelle exécution : elle montre les mêmes identifiants et les mêmes chiffres. Une seconde exécution aurait produit d'autres UUID et deux preuves contradictoires.
+**Outils :** `freeze` (outil Homebrew, pas une dépendance du projet) et `sips` (fourni avec macOS), qui ramène les images à 1 800 px de large : 3,8 Mo pour les neuf images au lieu de 12 Mo.
+**Écarté :** captures d'écran faites à la main (non rejouables) ; captures du navigateur par Chrome sans interface (ne couvrent ni les tests ni le SQL).
+**Limites assumées :**
+- Une image n'apporte aucune preuve de plus que le texte : c'est une mise en forme. La preuve reste le script et sa sortie.
+- `images.sh` ne tourne que sur macOS (`sips`) avec `freeze` installé.
+- L'étape 0 n'affiche pas les heures des commits : la réécriture des messages de commit (étapes 1 à 8) a remplacé les heures d'origine. Seul l'ordre des commits est prouvé.
+- La base de développement compte 5 003 commandes et non 5 000 : les scripts de preuve en créent.
