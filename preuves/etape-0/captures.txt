@@ -1,0 +1,32 @@
+# Étape 0 : contrat d'abord, base reproductible
+
+### A. Le contrat est commité avant le code de l'API
+$ git log --reverse --format="%h %s" -- contracts/openapi.yaml apps/api/src
+feaf829 docs(contract): add openapi 1.0.0 contract and first decisions
+68e80be feat(api): add the five routes driven by the contract
+20094d7 feat(api): translate validation error messages to french
+
+### B. Version du contrat (1.0.0 à l'étape 0, 1.1.0 depuis l'étape 7)
+étape 0 : 1.0.0
+actuel  : 1.1.0
+
+### C. Toutes les migrations sont appliquées
+$ bun run --filter @miamzy/api db:status
+Prisma schema loaded from prisma/schema.prisma.
+Datasource "db": PostgreSQL database "miamzy", schema "public" at "localhost:5434"
+2 migrations found in prisma/migrations
+Database schema is up to date!
+Exited with code 0
+
+### D. Aucune dérive entre le schéma Prisma et la base
+$ bun run --filter @miamzy/api db:drift
+No difference detected.
+Exited with code 0
+
+### E. Volume de la base (le seed crée 5 000 commandes, les scripts de preuve en ajoutent)
+restaurants  20
+dishes       160
+users        200
+orders       5003
+order_items  12503
+payments     3000
