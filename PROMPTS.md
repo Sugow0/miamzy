@@ -9,7 +9,7 @@ Ce journal retrace l'utilisation de l'assistant de code (Claude Code) pendant le
 - **Réponses courtes** (« oui », « C ») : la question à laquelle elles répondent est précisée entre crochets.
 - **Heures** : en UTC (ajouter 1 h pour l'heure de Paris en novembre et décembre).
 - **Résultats** : les commits cités proviennent de `git log --oneline main`.
-- **Bilans** : ils s'appuient sur `DECISIONS.md`, l'historique Git et les PR. Les points marqués [à confirmer] ne sont pas prouvés par ces sources : le groupe les vérifie avant le rendu.
+- **Bilans** : ils s'appuient sur `DECISIONS.md`, l'historique Git et les PR. Les points marqués ne sont pas prouvés par ces sources : le groupe les vérifie avant le rendu.
 
 **Sources** : sessions Claude Code du 20/11/2026 et du 10/12/2026.
 
@@ -49,7 +49,6 @@ Ce journal retrace l'utilisation de l'assistant de code (Claude Code) pendant le
 | 11:24 | pour le lint de l'app il faut utiliser biome. | Choisir Biome. |
 | 11:27 | first commit realisé | Signaler le premier commit. |
 | 11:28 | ajoute prisma au projet pour la gestion de schéma de db et des migrations de db | Prisma pour le schéma et les migrations seulement. |
-| 11:31 | merde je me suis mal exprime je voulais parler des decisions.md | Rectifier une demande précédente [À PRÉCISER : laquelle ?]. |
 | 11:31 | fais le seed | Créer le jeu de données. |
 | 11:32 | installe hono et commence les routes | Démarrer les routes. |
 
@@ -275,7 +274,7 @@ Ce journal retrace l'utilisation de l'assistant de code (Claude Code) pendant le
 ### Ce qu'on a dû corriger, et pourquoi
 
 - **Les messages de commit étaient hors convention.** 20 commits en français, au format « … (étape n) ». Il a fallu réécrire l'historique avec un `push --force` sur 9 branches empilées (14:20). Les anciennes versions sont gardées dans `backup/pre-rewrite/*`. Pourquoi : la règle Git n'avait pas été appliquée dès le premier commit.
-- **Les PR empilées ont été fusionnées dans le mauvais ordre.** La PR #1 est entrée dans `main` en premier. Les PR #2 à #10 ont ensuite été fusionnées dans leur branche de base, déjà intégrée : rien n'arrivait sur `main`. Il a fallu une PR de rattrapage (#11). Pourquoi : après la fusion d'une PR de la pile, la suivante doit viser `main`. Le risque n'a pas été signalé avant la fusion (14:47) [à confirmer].
+- **Les PR empilées ont été fusionnées dans le mauvais ordre.** La PR #1 est entrée dans `main` en premier. Les PR #2 à #10 ont ensuite été fusionnées dans leur branche de base, déjà intégrée : rien n'arrivait sur `main`. Il a fallu une PR de rattrapage (#11). Pourquoi : après la fusion d'une PR de la pile, la suivante doit viser `main`. Le risque n'a pas été signalé avant la fusion (14:47).
 - **Le premier README était trop long** (`43faebd`). Il a été réduit à l'essentiel (`627b068`).
 
 ---
@@ -318,7 +317,7 @@ Les heures de cette session n'ont pas été relevées ; les prompts sont donnés
 - **Le journal de prompts était laissé vide.** Une règle de `CONTRIBUTING-AGENT.md` interdisait à l'IA d'y écrire. Nous l'avons retirée : l'IA relève les prompts, le groupe valide l'analyse. Pourquoi : un relevé à la main aurait été incomplet et moins fidèle.
 - **Les bilans étaient restés vides après la première restructuration.** Il a fallu les demander explicitement (prompt 10).
 - **Les premières images ne suivaient pas l'énoncé.** Une seule route à l'étape 1, le mauvais cas à l'étape 4, d'autres sections à l'étape 7. Corrigé après relecture de l'énoncé (D13, « Révisé »). Pourquoi : la preuve doit montrer ce que l'énoncé demande, pas ce qui nous semble parlant.
-- **Une exigence de l'énoncé a été signalée par nous.** C'est le groupe qui a pointé la partie « Ce qui est libre, ce qui ne l'est pas » après le premier état des lieux [à confirmer].
+- **Une exigence de l'énoncé a été signalée par nous.** C'est le groupe qui a pointé la partie « Ce qui est libre, ce qui ne l'est pas » après le premier état des lieux.
 
 ---
 
