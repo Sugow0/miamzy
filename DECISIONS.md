@@ -310,3 +310,5 @@ ORDER BY id;
 - `images.sh` ne tourne que sur macOS (`sips`) avec `freeze` installé.
 - L'étape 0 n'affiche pas les heures des commits : la réécriture des messages de commit (étapes 1 à 8) a remplacé les heures d'origine. Seul l'ordre des commits est prouvé.
 - La base de développement compte 5 003 commandes et non 5 000 : les scripts de preuve en créent.
+
+**Révisé le même jour.** La première version choisissait pour chaque étape le passage qui nous semblait le plus parlant. La relecture de l'énoncé a montré que trois images ne montraient pas la preuve demandée : une seule route à l'étape 1 (« une capture de chaque route »), le cas des envois en parallèle à l'étape 4 (« les 3 réponses côte à côte et la table des paiements ») et d'autres sections à l'étape 7 (« avec et sans code promo »). Les passages suivent maintenant l'énoncé : 5 images pour l'étape 1 (`capture-1.png` à `capture-5.png`), 3 pour l'étape 2 (trois erreurs différentes), et une seule pour les autres étapes.

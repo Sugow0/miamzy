@@ -96,7 +96,7 @@ bun run test
 
 ## Preuves
 
-Chaque étape du TP a un dossier `preuves/etape-<n>/` avec un script `capturer.sh` et sa sortie `captures.txt`, produite par le script, jamais éditée à la main. `capture.png` en montre le passage clé : après avoir rejoué une capture, regénère les images avec `bash preuves/images.sh` (macOS et [freeze](https://github.com/charmbracelet/freeze)). Une bonne preuve compare deux nombres qui divergeraient si le comportement était faux, et inclut un témoin positif. Détails : [`.claude/rules/proofs.md`](.claude/rules/proofs.md).
+Chaque étape du TP a un dossier `preuves/etape-<n>/` avec un script `capturer.sh` et sa sortie `captures.txt`, produite par le script, jamais éditée à la main. `capture.png` (ou `capture-<n>.png` quand l'énoncé demande plusieurs captures) en montre le passage clé : après avoir rejoué une capture, regénère les images avec `bash preuves/images.sh` (macOS et [freeze](https://github.com/charmbracelet/freeze)). Une bonne preuve compare deux nombres qui divergeraient si le comportement était faux, et inclut un témoin positif. Détails : [`.claude/rules/proofs.md`](.claude/rules/proofs.md).
 
 ## Style de code
 

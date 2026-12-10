@@ -16,11 +16,12 @@ section() {
   done
 }
 
-# render <étape> : lit le texte sur l'entrée standard, écrit etape-<n>/capture.png.
+# render <étape> [<numéro>] : lit le texte sur l'entrée standard, écrit etape-<n>/capture.png,
+# ou etape-<n>/capture-<numéro>.png quand l'énoncé demande plusieurs captures pour l'étape.
 # freeze rend en résolution « Retina » (jusqu'à 4 000 px de large, plus de 1 Mo par image) :
 # sips, fourni avec macOS, ramène la largeur à 1 800 px, encore lisible et environ 4 fois plus léger.
 render() {
-  local out="etape-$1/capture.png"
+  local out="etape-$1/capture${2:+-$2}.png"
   freeze --language text --window --wrap 110 --output "$out" >/dev/null
   if [ "$(sips -g pixelWidth "$out" | awk '/pixelWidth/ {print $2}')" -gt 1800 ]; then
     sips --resampleWidth 1800 "$out" >/dev/null
@@ -39,12 +40,20 @@ tests_summary() {
   done
 }
 
+# Le choix des passages suit la preuve demandée par l'énoncé pour chaque étape.
 cat etape-0/captures.txt | render 0
-section etape-1/captures.txt "3. Créer une commande" | render 1
-section etape-2/captures.txt "C. JSON illisible" "Vérification" | render 2
+# Étape 1 : « une capture de chaque route ».
+for n in 1 2 3 4 5; do section etape-1/captures.txt "$n. " | render 1 "$n"; done
+# Étape 2 : « trois captures de trois erreurs différentes, même forme ».
+section etape-2/captures.txt "A. " | render 2 1
+section etape-2/captures.txt "B. " | render 2 2
+section etape-2/captures.txt "C. " "Vérification" | render 2 3
+# Étape 3 : la demande à 100 000 éléments (C), avec les autres bornes.
 cat etape-3/captures.txt | render 3
-section etape-4/captures.txt "F. Rejeu SIMULTANÉ" "G. 5 clés" | render 4
+# Étape 4 : les 3 réponses côte à côte et la table des paiements (A), autre clé (B, C), sans clé (E).
+section etape-4/captures.txt "A. " "B. " "C. " "E. " | render 4
 cat etape-5/captures.txt | render 5
 cat etape-6/captures.txt | render 6
-section etape-7/captures.txt "C. Codes refusés" "E. Une ancienne application" "F. Arrondi" | render 7
+# Étape 7 : la même commande sans code promo, puis avec.
+section etape-7/captures.txt "A. " "B. " | render 7
 tests_summary | render 8
