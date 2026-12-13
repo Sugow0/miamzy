@@ -31,4 +31,6 @@ Quand tu ajoutes une protection, ajoute un sabotage dans `preuves/etape-8/sabote
 
 ## Ce que les tests ne couvrent pas
 
-Performance (voir `preuves/etape-3`), intégration continue (absente), couverture (non mesurée). Ne prétends pas le contraire.
+Performance (voir `preuves/etape-3`), couverture (non mesurée). Ne prétends pas le contraire.
+
+L'intégration continue (`.github/workflows/ci.yml`) rejoue `lint`, `typecheck`, la régénération des types OpenAPI et `test` sur chaque pull request, avec une base PostgreSQL jetable. Une CI verte ne remplace pas la lecture de la sortie en local.

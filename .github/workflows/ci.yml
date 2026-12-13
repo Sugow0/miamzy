@@ -1,0 +1,66 @@
+# Intégration continue : les mêmes contrôles que « avant de dire c'est fini »
+# (CONTRIBUTING-AGENT.md), sur chaque pull request, quelle que soit sa base
+# (les PR du TP sont empilées), et sur chaque push vers main.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      # Même image que docker-compose.yml. Base jetable, détruite avec le job :
+      # son mot de passe n'est pas un secret et ne sert nulle part ailleurs.
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: miamzy
+          POSTGRES_PASSWORD: ci_only_not_a_secret
+          POSTGRES_DB: miamzy
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U miamzy"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+
+    env:
+      # Les scripts lisent ../../.env s'il existe ; en CI il n'existe pas, et les
+      # variables ci-dessous suffisent (une variable d'environnement l'emporte
+      # sur le fichier). test/setup.ts n'accepte qu'une base locale « *_test ».
+      # VALIDATE_RESPONSES vaut "true" par défaut dans test/setup.ts.
+      TEST_DATABASE_URL: postgres://miamzy:ci_only_not_a_secret@localhost:5434/miamzy_test
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.3.13
+
+      - name: Installer (lockfile figé)
+        run: bun install --frozen-lockfile
+
+      - name: Lint (Biome)
+        run: bun run lint
+
+      - name: Types (tsc)
+        run: bun run typecheck
+
+      - name: Types OpenAPI à jour avec le contrat
+        # api.d.ts ne se modifie jamais à la main : on le régénère et on exige zéro différence.
+        run: |
+          bun run gen:types
+          git diff --exit-code -- apps/api/src/api.d.ts
+
+      - name: Tests
+        run: bun run test

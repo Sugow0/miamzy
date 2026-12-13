@@ -56,7 +56,7 @@ La base `miamzy_test` est créée toute seule. Les tests vident les tables : ils
 
 - Pas d'authentification (bloc 2) : les listes et les profils sont lisibles par quiconque connaît l'URL.
 - La limitation de débit est en mémoire d'un seul serveur.
-- Pas d'intégration continue ; le paiement est simulé.
+- Intégration continue (`.github/workflows/ci.yml`) : lint, types, types OpenAPI à jour et tests sur chaque pull request. Le paiement est simulé.
 
 ## Dépannage
 
