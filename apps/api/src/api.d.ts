@@ -61,6 +61,35 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        /**
+         * Marquer une commande livrée (livreur)
+         * @description Réservé au rôle `courier` (403 pour les autres rôles). Le livreur ne
+         *     peut agir que sur une commande qu'il livre : une autre commande donne
+         *     404, comme une commande inexistante. Seul passage permis :
+         *     `paid` → `delivered` ; tout autre passage donne 409
+         *     `INVALID_STATUS_TRANSITION`. Un statut inconnu est refusé en 422.
+         */
+        patch: operations["updateOrderStatus"];
+        trace?: never;
+    };
+    "/v1/admin/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lister toutes les commandes de tous les clients (admin)
+         * @description Réservé au rôle `admin` : 403 pour un client ou un livreur, 401 sans
+         *     jeton. Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+         */
+        get: operations["adminListOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -180,8 +209,11 @@ export interface components {
          * @example 2026-12-10T12:00:00Z
          */
         Timestamp: string;
-        /** @enum {string} */
-        OrderStatus: "pending" | "paid";
+        /**
+         * @description `pending` (créée), `paid` (payée), `delivered` (livrée, ajouté en 2.1.0).
+         * @enum {string}
+         */
+        OrderStatus: "pending" | "paid" | "delivered";
         OrderItem: {
             /** Format: uuid */
             dishId: string;
@@ -224,6 +256,13 @@ export interface components {
                 dishId: string;
                 quantity: number;
             }[];
+        };
+        UpdateOrderStatusRequest: {
+            /**
+             * @description Seul statut qu'un livreur peut poser.
+             * @enum {string}
+             */
+            status: "delivered";
         };
         PayOrderRequest: {
             /** @enum {string} */
@@ -332,6 +371,24 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description Le jeton est valide, mais cette route est réservée à d'autres rôles (`x-roles` de l'opération). La route est publique dans ce contrat : répondre 403 ne révèle rien. */
+        Forbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "error": {
+                 *         "code": "FORBIDDEN",
+                 *         "message": "Action réservée au rôle : admin.",
+                 *         "details": []
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description Ressource inconnue (commande, restaurant, plat ou utilisateur). */
         NotFound: {
             headers: {
@@ -350,7 +407,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Conflit d'état : commande déjà payée avec une autre clé d'idempotence, ou clé déjà utilisée pour une autre commande. */
+        /** @description Conflit d'état : commande déjà payée avec une autre clé d'idempotence, clé déjà utilisée pour une autre commande, ou changement de statut impossible depuis le statut actuel. */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -479,6 +536,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
@@ -507,6 +565,68 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    updateOrderStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOrderStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description La commande, avec son nouveau statut. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Order"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    adminListOrders: {
+        parameters: {
+            query?: {
+                /** @description Taille de page. Défaut 20, maximum 100 (au-delà : 400). */
+                limit?: components["parameters"]["Limit"];
+                /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Une page de commandes, tous clients confondus. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
         };
     };
@@ -539,6 +659,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
