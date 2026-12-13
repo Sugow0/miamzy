@@ -13,6 +13,7 @@ const TYPES: Record<string, string> = {
 const FORMATS: Record<string, string> = {
   uuid: "un UUID valide",
   "date-time": "une date ISO 8601 en UTC",
+  email: "une adresse e-mail valide",
 };
 
 /**

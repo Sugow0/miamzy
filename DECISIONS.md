@@ -375,3 +375,28 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 **Limites assumées :**
 - Un compte a un seul rôle : un livreur qui veut commander a besoin d'un second compte.
 - Le rôle n'a pas d'historique : on ne sait pas qui a promu un compte, ni quand.
+
+## D15 – Stockage du mot de passe (bloc 2, étape 1)
+**Choix :** Argon2id, fourni par Bun (`Bun.password`), avec les paramètres minimaux de l'OWASP : 19 Mio de mémoire, 2 passes, 1 fil (`src/passwords.ts`). Le hash stocké contient l'algorithme, les paramètres et un sel aléatoire de 16 octets (`$argon2id$v=19$m=19456,t=2,p=1$<sel>$<hash>`). L'inscription (`POST /v1/users`) hache puis insère ; elle ne renvoie que `id`, `firstName`, `createdAt`.
+
+**Pourquoi pas SHA-256 :** SHA-256 est conçu pour être **rapide**. Une carte graphique en calcule des milliards par seconde : une base volée de hash SHA-256 tombe en quelques heures pour tous les mots de passe courants, et sans sel, deux comptes au même mot de passe ont le même hash (une seule attaque les ouvre tous, et des tables précalculées existent). Argon2id est **lent exprès** (12 ms mesurées par hash) et **gourmand en mémoire** (19 Mio par essai) : la mémoire est ce qui coûte cher sur une carte graphique, donc l'attaquant ne peut pas paralléliser massivement. Le sel rend chaque hash unique.
+
+**Parce que :**
+- Aucune dépendance : `Bun.password` est intégré au runtime (version épinglée du projet, Bun 1.3).
+- Paramètres explicites plutôt que le défaut de Bun (64 Mio) : à 64 Mio, 50 connexions simultanées réservent 3,2 Go de mémoire. 19 Mio est le minimum OWASP et garde le serveur à l'abri d'un afflux de connexions.
+- Paramètres stockés dans le hash : on pourra les durcir plus tard sans casser les anciens comptes (rehacher à la connexion suivante).
+- 12 à 128 caractères, sans règle de composition (NIST 800-63B) : la longueur protège, les règles « majuscule + chiffre + symbole » poussent vers `Azerty1!`. Le maximum empêche d'envoyer un mot de passe de plusieurs mégaoctets à hacher.
+- E-mail ramené en minuscules : `Nina@…` et `nina@…` sont le même compte. L'unicité repose sur la contrainte `UNIQUE` et `ON CONFLICT DO NOTHING`, pas sur « chercher puis insérer » (deux inscriptions simultanées ne passent pas toutes les deux).
+
+**Écarté :**
+- **bcrypt** : peu gourmand en mémoire (donc plus rapide sur carte graphique) et tronque silencieusement au-delà de 72 octets.
+- **SHA-256, même salé** : trop rapide, voir plus haut.
+- **Accepter puis ignorer un champ `role` à l'inscription** (lettre de l'énoncé : « quoi qu'on envoie ») : le groupe a choisi le refus 422 partout. Le compte n'est pas créé, et aucun admin non plus : l'intention de l'énoncé est tenue.
+
+**Inscription avec un e-mail déjà pris : `409 EMAIL_TAKEN`** (choix du groupe). **Limite assumée :** cette réponse révèle qu'un compte existe pour cet e-mail (énumération, cas 2 du cours). Sans envoi d'e-mail de confirmation, on ne peut pas répondre la même chose aux deux cas sans tromper l'utilisateur. Le limiteur par IP (60 requêtes par minute) freine l'énumération ; la connexion, elle, ne révèle rien (étape 2).
+
+**Vérifié** (`test/users.test.ts`, 5 tests) : compte créé avec le rôle `client`, clés exactes de la réponse, mot de passe absent de la réponse ; hash en base commençant par `$argon2id$` et ne contenant pas le mot de passe ; `role: admin` → 422 et 0 compte en base ; mot de passe de 5 caractères → 422 et 0 compte ; e-mail repris avec une autre casse → 409, 1 seul compte.
+
+**Limites assumées :**
+- Aucune vérification que le mot de passe n'a pas déjà fuité (liste Have I Been Pwned) : il faudrait un appel réseau ou une liste locale de plusieurs Go.
+- Les paramètres Argon2id sont le minimum OWASP, pas un réglage mesuré en production.
