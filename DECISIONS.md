@@ -513,3 +513,26 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 - Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.
 
 **Preuve de l'étape 2** (`preuves/bloc2/etape-2/`, API lancée avec `JWT_TTL_SECONDS=2`) : connexion → 201, jeton `HS256` dont le contenu décodé est `{sub, role, iat, exp}` ; mauvais mot de passe et compte inexistant → 401 `INVALID_CREDENTIALS`, corps identiques ; les 5 routes du TP 1 sans jeton → 401 ; un jeton neuf → 200, puis 401 `TOKEN_EXPIRED` 3 secondes plus tard. Les captures de connexion utilisent un compte de preuve au mot de passe jetable : `DEMO_PASSWORD` n'apparaît dans aucune sortie (`preuves/bloc2/lib.sh` le lit sans l'afficher).
+
+## D20 – Le code vérifie le jeton, il ne le lit pas (bloc 2, étape 3)
+**Question de l'énoncé : votre code lit-il le jeton, ou le vérifie-t-il ? Cherchez la ligne.**
+
+**Réponse :** il le **vérifie**. La seule ligne qui ouvre un jeton est `apps/api/src/auth.ts`, dans `verifyAccessToken` :
+
+```ts
+payload = await verify(token, config.secret, ALG); // ALG = "HS256"
+```
+
+`verify` recalcule la signature HMAC avec **notre** clé et la compare à celle du jeton, contrôle que l'en-tête annonce bien `HS256`, puis vérifie `exp`, `iat` et `nbf`. Le contenu n'est utilisé qu'**après** ces contrôles, puis sa forme est revérifiée (`sub` est un UUID, `role` est l'un des trois rôles). Recherche dans `src/` : aucun `decode(` ni `atob(` sur un jeton ; `decode` n'est utilisé que dans les tests, pour fabriquer des jetons falsifiés.
+
+**La différence avec le cas 3 du cours :** `JSON.parse(atob(token.split('.')[1]))` **lit** la partie du milieu et ignore la troisième (la signature). N'importe qui peut alors réécrire `"role": "membre"` en `"role": "coach"`, réencoder en base64 et être cru sur parole. Lire et vérifier ne sont pas le même verbe.
+
+**Vérifié** (`test/forgery.test.ts`) :
+- rôle réécrit à la main (`client` → `admin`) en gardant la signature d'origine → 401 ;
+- identité réécrite (`sub` d'un autre compte) → 401 ;
+- jeton bien formé signé avec une autre clé → 401 ;
+- **témoin** : le même contenu signé avec la bonne clé → 200 (les refus ne viennent pas d'un jeton mal fabriqué par le test).
+
+**Sabotage** (fait à la main, fichier restauré par git) : remplacer `verify(...)` par `decode(token).payload`, c'est-à-dire « lire au lieu de vérifier ». Résultat : 4 tests rouges sur 69, exactement les 3 tests de falsification ci-dessus et le test du jeton expiré (`decode` ne regarde pas non plus `exp`). Aucun test sans rapport n'a cassé. Le sabotage sera rejoué par script à l'étape 11.
+
+**Limite assumée :** la sécurité repose entièrement sur le secret de la clé (`JWT_SECRET`). Une clé courte ou fuitée permet de signer de vrais faux jetons : longueur et absence de fuite sont traitées à l'étape 9.
