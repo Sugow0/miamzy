@@ -331,3 +331,47 @@ ORDER BY id;
 - La base de développement compte 5 003 commandes et non 5 000 : les scripts de preuve en créent.
 
 **Révisé le même jour.** La première version choisissait pour chaque étape le passage qui nous semblait le plus parlant. La relecture de l'énoncé a montré que trois images ne montraient pas la preuve demandée : une seule route à l'étape 1 (« une capture de chaque route »), le cas des envois en parallèle à l'étape 4 (« les 3 réponses côte à côte et la table des paiements ») et d'autres sections à l'étape 7 (« avec et sans code promo »). Les passages suivent maintenant l'énoncé : 5 images pour l'étape 1 (`capture-1.png` à `capture-5.png`), 3 pour l'étape 2 (trois erreurs différentes), et une seule pour les autres étapes.
+
+# Bloc 2 : sécuriser l'API
+
+Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posées par l'assistant, réponses du groupe) :
+
+- **`/v1` conservé, tout privé par défaut.** Une route ouverte est une faille, pas un comportement à préserver pour les anciennes apps. Chaque route publique est déclarée comme telle, intentionnellement : une route oubliée reste fermée.
+- **Contrat :** 1.2.0 pour l'inscription (additif), puis 2.0.0 quand le jeton devient obligatoire (rupture assumée, sans `/v2`).
+- **Champs non prévus : refus 422** sur toutes les routes, y compris quand l'énoncé dit « ignoré ». Le contrat (`additionalProperties: false`) refuse déjà ; le client apprend son erreur au lieu de la voir avalée.
+- **Preuves** dans `preuves/bloc2/etape-<n>/`, même méthode qu'au TP 1 (D13) : `capturer.sh`, `captures.txt`, image PNG.
+
+## D14 – Rôles et droits (bloc 2, étape 1)
+**Choix :** trois rôles en base, colonne `users.role` (type `user_role` : `client`, `courier`, `admin`), défaut `client`. Le tableau est écrit avant le code ; chaque case est mise en œuvre à l'étape indiquée.
+
+| Action | Sans jeton | `client` | `courier` | `admin` | Étape |
+|---|---|---|---|---|---|
+| S'inscrire (`POST /v1/users`) | oui | non | non | non | 1 |
+| Se connecter (`POST /v1/tokens`) | oui | oui | oui | oui | 2 |
+| Chercher un restaurant (`GET /v1/restaurants`) | oui | oui | oui | oui | 8 |
+| Créer une commande | non | pour lui seul | non | non | 2, 4 |
+| Lister les commandes (`GET /v1/orders`) | non | les siennes | celles qu'il livre | les siennes (aucune) | 4 |
+| Voir une commande | non | la sienne | celle qu'il livre | toutes | 4 |
+| Payer une commande | non | la sienne | non | non | 4 |
+| Marquer une commande livrée | non | non | celle qu'il livre | non | 5 |
+| Lister toutes les commandes (route admin) | non | non | non | oui | 5 |
+| Voir un profil | non | le sien | le sien | tous | 4 |
+| Modifier un profil (`firstName`, `phone`) | non | le sien | le sien | le sien | 7 |
+| Émettre ou révoquer un jeton partenaire | non | non | non | oui | 10 |
+
+« non » sur une ressource qui existe ailleurs = la même réponse que si elle n'existait pas (404), pour ne rien révéler (étape 4). « non » sur une route réservée = 403 (étape 5).
+
+**Parce que :**
+- Le rôle est une donnée du compte, donc une colonne. Un `enum` Postgres refuse toute autre valeur en base, même par une requête SQL écrite à la main.
+- Défaut `client` : un compte créé sans rôle explicite a le moins de droits possible.
+- L'admin **voit** tout mais ne livre pas et ne paie pas : il ne peut pas falsifier une livraison ni un paiement au nom d'un client. Séparer « voir » et « agir » limite ce que vaut un compte admin volé.
+
+**Écarté :**
+- Une table `roles` + table de liaison (plusieurs rôles par compte) : aucun besoin ici, et chaque requête d'autorisation demanderait une jointure.
+- Un booléen `is_admin` : ne sait pas représenter le livreur, et pousse à ajouter un booléen par rôle.
+
+**Migration :** `20261213212841_user_roles`, additive (colonne avec défaut). Les 200 comptes existants deviennent `client`. SQL produit par `prisma migrate diff` (lecture seule) plutôt que `migrate dev`, qui peut réinitialiser la base. `db:drift` : « No difference detected ».
+
+**Limites assumées :**
+- Un compte a un seul rôle : un livreur qui veut commander a besoin d'un second compte.
+- Le rôle n'a pas d'historique : on ne sait pas qui a promu un compte, ni quand.
