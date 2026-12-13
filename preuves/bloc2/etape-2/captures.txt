@@ -1,0 +1,84 @@
+# Bloc 2, étape 2 : connexion et jeton (durée de vie réglée à 2 secondes pour la preuve)
+
+### A. Connexion avec les bons identifiants : 201 et un jeton signé
+$ curl -si -X POST http://localhost:3100/v1/tokens -H content-type: application/json -d {"email":"preuve-1797197921@example.test","password":"mot de passe de la preuve 2"}
+HTTP/1.1 201 Created
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:38:41 GMT
+Content-Length: 262
+
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMWEyNzE1Ny1mZGFlLTc0MTctOWUwYi05NmNhODA4YWFkZmUiLCJyb2xlIjoiY2xpZW50IiwiaWF0IjoxNzk3MTk3OTIxLCJleHAiOjE3OTcxOTc5MjN9.BDkERPHE-LXbZ_uYUeBurTDrEztbS5ZA9wS09MjVHV0",
+  "tokenType": "Bearer",
+  "expiresIn": 2
+}
+
+### B. Contenu du jeton (base64, lisible sans la clé)
+en-tête : {"alg":"HS256","typ":"JWT"}
+contenu : {"sub":"01a27157-fdae-7417-9e0b-96ca808aadfe","role":"client","iat":1797197921,"exp":1797197923}
+durée de vie (exp - iat) : 2 secondes
+
+### C. Mauvais mot de passe : 401
+$ curl -si -X POST http://localhost:3100/v1/tokens -H content-type: application/json -d {"email":"preuve-1797197921@example.test","password":"pas le bon mot de passe"}
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:38:41 GMT
+Content-Length: 99
+
+{
+  "error": {
+    "code": "INVALID_CREDENTIALS",
+    "message": "E-mail ou mot de passe incorrect.",
+    "details": []
+  }
+}
+
+### D. Compte inexistant : 401, même message
+$ curl -si -X POST http://localhost:3100/v1/tokens -H content-type: application/json -d {"email":"personne-preuve-1797197921@example.test","password":"mot de passe de la preuve 2"}
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:38:41 GMT
+Content-Length: 99
+
+{
+  "error": {
+    "code": "INVALID_CREDENTIALS",
+    "message": "E-mail ou mot de passe incorrect.",
+    "details": []
+  }
+}
+corps identiques au caractère près : oui
+
+### E. Les routes du TP 1 sans jeton
+GET  /v1/orders                                                     -> 401
+GET  /v1/orders/01a27151-3ccd-7bd8-aa36-a9f2f99f6683                -> 401
+POST /v1/orders                                                     -> 401
+POST /v1/orders/01a27151-3ccd-7bd8-aa36-a9f2f99f6683/payments       -> 401
+GET  /v1/users/01a27151-3ccd-7bd8-aa36-a9f2f99f6683                 -> 401
+
+### F. Exemple : GET /v1/orders sans jeton
+$ curl -si http://localhost:3100/v1/orders
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:38:41 GMT
+Content-Length: 143
+
+{
+  "error": {
+    "code": "UNAUTHENTICATED",
+    "message": "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+    "details": []
+  }
+}
+
+### G. Un jeton neuf (durée de vie 2 s) : accepté tout de suite, refusé une fois expiré
+tout de suite : 200
+3 secondes plus tard ($ curl -si -H 'Authorization: Bearer <jeton>' http://localhost:3100/v1/orders) :
+HTTP/1.1 401 Unauthorized
+{
+  "error": {
+    "code": "TOKEN_EXPIRED",
+    "message": "Le jeton a expiré : reconnectez-vous (POST /v1/tokens).",
+    "details": []
+  }
+}

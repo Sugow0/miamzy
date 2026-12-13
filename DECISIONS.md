@@ -511,3 +511,5 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 **Limites assumées :**
 - Le client retape son mot de passe toutes les 15 minutes d'activité : acceptable pour le TP, gênant pour une vraie application.
 - Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.
+
+**Preuve de l'étape 2** (`preuves/bloc2/etape-2/`, API lancée avec `JWT_TTL_SECONDS=2`) : connexion → 201, jeton `HS256` dont le contenu décodé est `{sub, role, iat, exp}` ; mauvais mot de passe et compte inexistant → 401 `INVALID_CREDENTIALS`, corps identiques ; les 5 routes du TP 1 sans jeton → 401 ; un jeton neuf → 200, puis 401 `TOKEN_EXPIRED` 3 secondes plus tard. Les captures de connexion utilisent un compte de preuve au mot de passe jetable : `DEMO_PASSWORD` n'apparaît dans aucune sortie (`preuves/bloc2/lib.sh` le lit sans l'afficher).
