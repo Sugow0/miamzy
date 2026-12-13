@@ -1,0 +1,38 @@
+# Bloc 2, étape 6 : anti force brute sur POST /v1/tokens
+compte attaqué : nina.force-brute@miamzy.test (créé par ce script)
+
+### A. La série de 6 appels avec un mauvais mot de passe
+appel 1, mot de passe essai-faux-1 : 401 Unauthorized      INVALID_CREDENTIALS 
+appel 2, mot de passe essai-faux-2 : 401 Unauthorized      INVALID_CREDENTIALS 
+appel 3, mot de passe essai-faux-3 : 401 Unauthorized      INVALID_CREDENTIALS 
+appel 4, mot de passe essai-faux-4 : 401 Unauthorized      INVALID_CREDENTIALS 
+appel 5, mot de passe essai-faux-5 : 401 Unauthorized      INVALID_CREDENTIALS 
+appel 6, mot de passe essai-faux-6 : 429 Too Many Requests LOGIN_LOCKED         Retry-After: 900
+
+### B. Pendant le blocage, le BON mot de passe : 429 quand même
+$ curl -si -X POST http://localhost:3100/v1/tokens -H content-type: application/json -d {"email":"nina.force-brute@miamzy.test","password":"le bon mot de passe de Nina"}
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json
+Retry-After: 900
+Date: Sun, 13 Dec 2026 21:57:55 GMT
+Content-Length: 117
+
+{
+  "error": {
+    "code": "LOGIN_LOCKED",
+    "message": "Trop d'échecs de connexion. Réessayez dans 900 secondes.",
+    "details": []
+  }
+}
+
+### C. Le journal du serveur pendant l'attaque
+[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=1/5, échecs ip=1/20
+[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=2/5, échecs ip=2/20
+[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=3/5, échecs ip=3/20
+[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=4/5, échecs ip=4/20
+[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=5/5 -> compte bloqué, échecs ip=5/20
+
+lignes « [connexion] échec » : 5 (attendu : 5 pour les appels 1 à 5, le 6e est refusé avant toute vérification)
+lignes du journal contenant un mot de passe tenté (essai-faux-) : 0
+lignes du journal contenant l'e-mail tapé : 0
+témoin, la même recherche dans ce script, qui envoie ces mots de passe : 5 ligne(s)
