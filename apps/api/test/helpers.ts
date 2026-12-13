@@ -58,6 +58,18 @@ export async function makeWorld(): Promise<World> {
   };
 }
 
+let userCount = 0;
+
+/** Un compte de plus, du rôle demandé, avec son jeton (sans données sensibles réelles). */
+export async function makeUser(role: Role = "client", firstName = "Autre") {
+  userCount++;
+  const [user] = await sql`
+    INSERT INTO users (first_name, email, phone, password_hash, role)
+    VALUES (${firstName}, ${`compte${userCount}@example.test`}, '+33600000100', 'x', ${role})
+    RETURNING id`;
+  return { id: user.id as string, token: await tokenFor(user.id, role) };
+}
+
 /** Application complète, limite de débit très large sauf si le test la resserre. */
 export function makeApp(
   rateLimit: Partial<RateLimitConfig> = {},
@@ -117,9 +129,12 @@ export async function createOrder(
   options: {
     promoCode?: string;
     items?: { dishId: string; quantity: number }[];
+    /** Client qui commande. Absent : l'utilisateur de makeWorld(). */
+    token?: string;
   } = {},
 ) {
   return call("/v1/orders", {
+    token: options.token,
     json: {
       restaurantId: w.restaurantId,
       items: options.items ?? [

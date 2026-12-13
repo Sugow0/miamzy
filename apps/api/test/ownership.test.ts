@@ -1,0 +1,47 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import {
+  client,
+  createOrder,
+  makeUser,
+  makeWorld,
+  resetDb,
+  type World,
+} from "./helpers";
+
+// Étape 4 du bloc 2 : un client ne voit que ce qui est à lui.
+// Léa (makeWorld) et Bob ont chacun des commandes dans le même restaurant.
+
+let w: World;
+let bob: { id: string; token: string };
+const call = client();
+
+beforeEach(async () => {
+  await resetDb();
+  w = await makeWorld();
+  bob = await makeUser("client", "Bob");
+  await createOrder(call, w);
+  await createOrder(call, w);
+  await createOrder(call, w, { token: bob.token });
+});
+
+describe("l'identité vient du jeton (bloc 2, étape 4)", () => {
+  test("la liste ne contient que les commandes du client connecté", async () => {
+    const lea = await call("/v1/orders");
+    expect(lea.body.data).toHaveLength(2);
+    expect(
+      lea.body.data.every((o: { userId: string }) => o.userId === w.userId),
+    ).toBe(true);
+
+    const bobs = await call("/v1/orders", { token: bob.token });
+    expect(bobs.body.data).toHaveLength(1);
+    expect(bobs.body.data[0].userId).toBe(bob.id);
+  });
+
+  test("le filtre ?userId= d'un autre n'ouvre rien : il n'existe plus", async () => {
+    const res = await call(`/v1/orders?userId=${bob.id}`);
+    expect(res.status).toBe(200);
+    expect(
+      res.body.data.map((o: { userId: string }) => o.userId),
+    ).not.toContain(bob.id);
+  });
+});

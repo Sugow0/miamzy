@@ -103,10 +103,10 @@ export function ordersRoutes(sql: SQL) {
 
   app.get(
     "/",
-    operation<{ limit: number; cursor?: string; userId?: string }>(
+    operation<{ limit: number; cursor?: string }>(
       "listOrders",
-      async (c, params) => {
-        const { limit, userId } = params;
+      async (c, params, auth) => {
+        const { limit } = params;
         const after = params.cursor ? decodeCursor(params.cursor) : null;
         // On lit limit + 1 lignes : la ligne en trop dit s'il existe une page suivante.
         const rows: OrderRow[] = await sql`
@@ -114,7 +114,8 @@ export function ordersRoutes(sql: SQL) {
           FROM orders
           WHERE true
           ${after ? sql`AND id < ${after}` : sql``}
-          ${userId ? sql`AND user_id = ${userId}` : sql``}
+          -- L'identité vient du jeton vérifié, jamais d'un paramètre de la requête.
+          AND user_id = ${auth.userId}
           ORDER BY id DESC
           LIMIT ${limit + 1}`;
         const hasMore = rows.length > limit;

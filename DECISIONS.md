@@ -561,3 +561,26 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 **Preuve de l'étape 3** (`preuves/bloc2/etape-3/`, rejouable) : à partir du vrai jeton de `client1` (témoin : 200), trois jetons forgés contre l'API qui tourne : rôle réécrit en `admin` avec la signature d'origine → 401 ; `alg: none` sans signature → 401 ; même contenu signé avec une autre clé → 401. Les jetons affichés sont ceux d'un compte de démo local et expirent 15 minutes après la capture.
 
 **Erreur de la première capture :** le contenu forgé finissait par un saut de ligne ajouté par `jq` avant l'encodage base64. Le refus restait juste (la signature ne correspond pas dans tous les cas), mais le jeton montré n'était pas celui qu'un attaquant fabriquerait. Corrigé (`jq -j`), capture rejouée.
+
+## D22 – L'identité des requêtes vient du jeton (bloc 2, étape 4)
+**Question de l'énoncé : d'où vient l'identité du client dans vos requêtes à la base ?**
+
+**Choix :** **uniquement du jeton vérifié** (`auth.userId`, D17), jamais de l'URL, d'un paramètre ou du corps. La liste des commandes filtre `AND user_id = ${auth.userId}` ; le paramètre `?userId=` est **supprimé** du contrat (2.0.0, complété avant toute publication). Un `?userId=` encore envoyé est un paramètre inconnu, sans effet : la liste reste celle de l'appelant.
+
+**Parce que :** c'est la correction du cas 1 du cours. Quand l'identité vient de l'URL (`/v1/bulletins/2088`, `?userId=…`), changer un chiffre suffit à lire les données d'un autre. Le jeton, lui, est signé par le serveur : l'appelant ne peut pas choisir l'identité qu'il contient (étape 3).
+
+**Où l'identité est lue :** `operation()` passe `auth` (jeton vérifié) à chaque handler privé. Aucune route n'a d'autre source d'identité :
+
+| Route | Identité utilisée |
+|---|---|
+| `GET /v1/orders` | `user_id = auth.userId` (ce commit) |
+| `POST /v1/orders` | `user_id = auth.userId` à l'insertion (D17) |
+| `GET /v1/orders/{id}`, paiement, profil | l'`id` de l'URL désigne la ressource, `auth` décide si on la montre (D24) |
+
+**Écarté :**
+- Garder `?userId=` en le comparant au jeton (403 s'il diffère) : un paramètre qui ne peut avoir qu'une seule valeur valide est inutile, et chaque comparaison est une occasion d'oublier.
+- Rejeter `?userId=` en 400 : les paramètres de requête inconnus ne sont validés nulle part dans l'API (limite déjà présente au TP 1). L'ignorer est sans danger puisqu'il n'est plus lu.
+
+**Vérifié** (`test/ownership.test.ts`) : Léa (2 commandes) et Bob (1) dans le même restaurant : la liste de Léa contient ses 2 commandes et rien d'autre, celle de Bob sa seule commande ; `?userId=<Bob>` envoyé par Léa ne renvoie aucune commande de Bob.
+
+**Limite assumée :** un paramètre de requête inconnu est ignoré en silence, alors qu'un champ inconnu du corps est refusé (422). Asymétrie héritée du TP 1.
