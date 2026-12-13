@@ -15,8 +15,8 @@ export interface paths {
          * Lister les commandes, du plus récent au plus ancien
          * @description Retourne une page de commandes. Sans paramètre : les 20 plus récentes.
          *     `limit` au-dessus de 100 est refusé (400), jamais tronqué silencieusement.
-         *     Sans authentification, la liste n'est pas restreinte à l'appelant :
-         *     utiliser `userId` pour filtrer.
+         *     Jeton obligatoire. La restriction aux commandes de l'appelant arrive
+         *     avec l'étape 4 du bloc 2 ; d'ici là, `userId` filtre.
          */
         get: operations["listOrders"];
         put?: never;
@@ -76,6 +76,31 @@ export interface paths {
          *     est refusée (409).
          */
         post: operations["payOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Se connecter (obtenir un jeton)
+         * @description Échange un e-mail et un mot de passe contre un jeton signé (HS256),
+         *     valable 15 minutes au plus. Le jeton ne contient que `sub` (id du
+         *     compte), `role`, `iat` et `exp` : aucune donnée personnelle.
+         *     Mauvais identifiants : 401 `INVALID_CREDENTIALS`, même corps que le
+         *     compte existe ou non. À l'expiration : 401 `TOKEN_EXPIRED`, on se
+         *     reconnecte (pas de jeton de rafraîchissement).
+         */
+        post: operations["createToken"];
         delete?: never;
         options?: never;
         head?: never;
@@ -177,11 +202,10 @@ export interface components {
             /** @description Curseur de la page suivante, `null` s'il n'y en a pas. */
             nextCursor: string | null;
         };
+        /** @description Le client de la commande est celui du jeton (2.0.0) : aucun champ `userId`, un `userId` envoyé est refusé en 422. */
         CreateOrderRequest: {
             /** Format: uuid */
             restaurantId: string;
-            /** Format: uuid */
-            userId: string;
             /** @description Code promo, optionnel (ajouté en 1.1.0). Une requête sans ce champ se comporte exactement comme en 1.0.0. */
             promoCode?: string;
             items: {
@@ -213,6 +237,19 @@ export interface components {
             id: string;
             firstName: string;
             createdAt: components["schemas"]["Timestamp"];
+        };
+        CreateTokenRequest: {
+            /** Format: email */
+            email: string;
+            password: string;
+        };
+        Token: {
+            /** @description JWT à envoyer dans `Authorization: Bearer <jeton>`. */
+            accessToken: string;
+            /** @enum {string} */
+            tokenType: "Bearer";
+            /** @description Durée de validité restante, en secondes (900 au plus). */
+            expiresIn: number;
         };
         CreateUserRequest: {
             /** Format: email */
@@ -260,6 +297,24 @@ export interface components {
                  *             "issue": "maximum 100"
                  *           }
                  *         ]
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé) ou expiré. `TOKEN_EXPIRED` dit au client de se reconnecter ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
+        Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "error": {
+                 *         "code": "UNAUTHENTICATED",
+                 *         "message": "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+                 *         "details": []
                  *       }
                  *     }
                  */
@@ -385,6 +440,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooManyRequests"];
         };
     };
@@ -413,6 +469,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
@@ -439,6 +496,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
         };
@@ -471,8 +529,54 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    createToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Jeton émis. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Token"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description E-mail ou mot de passe incorrect (même réponse dans les deux cas). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "INVALID_CREDENTIALS",
+                     *         "message": "E-mail ou mot de passe incorrect.",
+                     *         "details": []
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
         };
@@ -545,6 +649,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
         };
