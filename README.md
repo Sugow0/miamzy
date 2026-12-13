@@ -42,6 +42,8 @@ bun run lint && bun run typecheck
 
 La base `miamzy_test` est créée toute seule. Les tests vident les tables : ils refusent de tourner sur une base qui ne finit pas par `_test`.
 
+La même vérification tourne en intégration continue (`.github/workflows/ci.yml`) sur chaque pull request : lint, types, types OpenAPI à jour avec le contrat, tests.
+
 ## Documentation
 
 | Document | Contenu |
@@ -56,7 +58,7 @@ La base `miamzy_test` est créée toute seule. Les tests vident les tables : ils
 
 - Pas d'authentification (bloc 2) : les listes et les profils sont lisibles par quiconque connaît l'URL.
 - La limitation de débit est en mémoire d'un seul serveur.
-- Intégration continue (`.github/workflows/ci.yml`) : lint, types, types OpenAPI à jour et tests sur chaque pull request. Le paiement est simulé.
+- Le paiement est simulé.
 
 ## Dépannage
 

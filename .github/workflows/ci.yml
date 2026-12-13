@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Un seul run par branche : un push récent annule le run précédent, encore en cours.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -39,6 +44,10 @@ jobs:
       # sur le fichier). test/setup.ts n'accepte qu'une base locale « *_test ».
       # VALIDATE_RESPONSES vaut "true" par défaut dans test/setup.ts.
       TEST_DATABASE_URL: postgres://miamzy:ci_only_not_a_secret@localhost:5434/miamzy_test
+      # Copiés de .env.example : la CI et un poste local ne divergent pas en silence.
+      RATE_LIMIT_CAPACITY: "60"
+      RATE_LIMIT_REFILL_PER_SEC: "1"
+      TRUST_PROXY: "false"
 
     steps:
       - uses: actions/checkout@v7.0.1
