@@ -13,10 +13,11 @@ export interface paths {
         };
         /**
          * Lister les commandes, du plus récent au plus ancien
-         * @description Retourne une page de commandes. Sans paramètre : les 20 plus récentes.
+         * @description Retourne une page des commandes DE L'APPELANT (identité lue dans le
+         *     jeton, jamais dans la requête) : un client voit les siennes, un livreur
+         *     celles qu'il livre, un admin les siennes (la liste de toutes les
+         *     commandes est une route réservée). Sans paramètre : les 20 plus récentes.
          *     `limit` au-dessus de 100 est refusé (400), jamais tronqué silencieusement.
-         *     Jeton obligatoire. La restriction aux commandes de l'appelant arrive
-         *     avec l'étape 4 du bloc 2 ; d'ici là, `userId` filtre.
          */
         get: operations["listOrders"];
         put?: never;
@@ -48,7 +49,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Voir une commande */
+        /**
+         * Voir une commande
+         * @description Visible par son client, par le livreur qui la livre et par un admin.
+         *     Pour tout autre appelant : 404 `ORDER_NOT_FOUND`, la même réponse que
+         *     pour une commande qui n'existe pas (on ne révèle pas son existence).
+         */
         get: operations["getOrder"];
         put?: never;
         post?: never;
@@ -69,7 +75,10 @@ export interface paths {
         put?: never;
         /**
          * Payer une commande (rejouable)
-         * @description Le montant est celui de la commande, jamais fourni par le client.
+         * @description Seul le client de la commande peut la payer : la commande d'un autre
+         *     donne 404 `ORDER_NOT_FOUND`, comme une commande inexistante, et aucun
+         *     paiement n'est écrit.
+         *     Le montant est celui de la commande, jamais fourni par le client.
          *     Rejouer la même requête avec la même `Idempotency-Key` ne crée aucun
          *     paiement supplémentaire et retourne exactement la même réponse
          *     (même statut, même corps). Une autre clé sur une commande déjà payée
@@ -142,7 +151,9 @@ export interface paths {
         };
         /**
          * Voir le profil d'un utilisateur
-         * @description Profil public uniquement. L'e-mail, le téléphone et le mot de passe
+         * @description Son propre profil ; un admin peut lire tous les profils. Le profil d'un
+         *     autre donne 404 `USER_NOT_FOUND`, comme un compte inexistant.
+         *     Profil public uniquement. L'e-mail, le téléphone et le mot de passe
          *     ne sont jamais retournés, par aucune route.
          */
         get: operations["getUser"];
@@ -421,8 +432,6 @@ export interface operations {
                 limit?: components["parameters"]["Limit"];
                 /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
                 cursor?: components["parameters"]["Cursor"];
-                /** @description Ne retourne que les commandes de cet utilisateur. */
-                userId?: string;
             };
             header?: never;
             path?: never;
