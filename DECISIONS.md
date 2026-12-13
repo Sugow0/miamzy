@@ -400,3 +400,32 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 **Limites assumées :**
 - Aucune vérification que le mot de passe n'a pas déjà fuité (liste Have I Been Pwned) : il faudrait un appel réseau ou une liste locale de plusieurs Go.
 - Les paramètres Argon2id sont le minimum OWASP, pas un réglage mesuré en production.
+
+## D16 – Qui crée un admin (bloc 2, étape 1)
+**Choix :** **personne, par l'API.** L'inscription crée toujours un `client` (D15) et aucune route ne change un rôle. Les comptes `courier` et `admin` n'existent que par le seed (`bun run db:seed`, refusé hors `localhost`), c'est-à-dire par quelqu'un qui a déjà accès à la machine et à la base.
+
+**Comptes de démonstration** (jeu de données : 2 clients, 1 livreur, 1 admin, demandé par l'énoncé) :
+
+| E-mail | Rôle | Commandes |
+|---|---|---|
+| `client1@miamzy.test` | `client` | 25 (reprises du jeu existant) |
+| `client2@miamzy.test` | `client` | 25 |
+| `livreur@miamzy.test` | `courier` | aucune passée (les livraisons arrivent à l'étape 4) |
+| `admin@miamzy.test` | `admin` | aucune |
+
+**Mot de passe :** lu dans la variable `DEMO_PASSWORD` du `.env` (non versionné), haché avec Argon2id par `db/seed.ts`, un hachage par compte (chacun son sel). Le seed refuse de tourner si la variable manque ou fait moins de 12 caractères. **Aucun mot de passe n'est écrit dans le dépôt**, ni en clair ni haché. Les 200 autres comptes gardent un hash factice (`$seed$not-a-real-hash$…`) : personne ne peut s'y connecter.
+
+**Parce que :**
+- Une route « promouvoir en admin » est la cible la plus rentable de l'API : une seule faille d'autorisation dessus donne tout. Ne pas l'écrire, c'est ne pas avoir à la protéger.
+- Les deux clients de démo sont deux comptes du jeu existant (`user1` et `user2`, adresse renommée **après** la répartition des commandes) : ils ont déjà 25 commandes chacun, ce qui sert aux preuves de l'étape 4. La répartition des 5 000 commandes ne change pas.
+
+**Écarté :**
+- Une route admin `PATCH /v1/users/{id}/role` : utile en production, mais une surface d'attaque de plus, et l'énoncé ne la demande pas.
+- Un mot de passe de démo écrit dans le README ou le seed : c'est un secret dans le dépôt (étape 9).
+- Le même hash copié sur les 4 comptes : 4 comptes avec un hash identique, exactement ce que le sel doit empêcher.
+
+**Vérifié :** `bun run db:seed` affiche 202 comptes, dont les 4 de démo avec un hash `$argon2id$v=19$m=19456,t=2,p=1…`.
+
+**Limites assumées :**
+- En production, créer le premier admin demanderait un script d'administration (même principe : accès à la machine), pas encore écrit.
+- Les 4 comptes de démo partagent le même mot de passe (hachés séparément) : acceptable pour une démo locale, jamais en production.
