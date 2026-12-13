@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 2.0.0
+  version: 2.1.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -13,8 +13,17 @@ info:
     - Authentification (2.0.0) : jeton JWT dans `Authorization: Bearer <jeton>`.
       Toute opération est PRIVÉE par défaut (`security` global). Une opération
       publique le déclare explicitement avec `security: []`.
+    - Rôles (2.1.0) : chaque opération privée déclare dans `x-roles` les rôles
+      autorisés (`client`, `courier`, `admin`). Un autre rôle reçoit 403. Une
+      opération privée sans `x-roles` est refusée au démarrage de l'API : une
+      route nouvelle est fermée tant qu'on n'a pas dit à qui elle s'ouvre.
 
     Historique :
+    - 2.1.0 (additif) : `x-roles` sur chaque opération privée, réponse 403
+      `FORBIDDEN`. Nouvelles routes : `GET /v1/admin/orders` (admin, toutes les
+      commandes) et `PATCH /v1/orders/{id}` (livreur, passage à `delivered`).
+      Nouveau statut de commande `delivered`. Créer et payer une commande sont
+      réservés au rôle `client`.
     - 2.0.0 (rupture assumée, chemins `/v1` conservés, voir DECISIONS.md) :
       jeton obligatoire sur toutes les routes sauf `POST /v1/users` et
       `POST /v1/tokens` ; sans jeton, jeton invalide ou expiré : 401.
@@ -53,6 +62,7 @@ paths:
     get:
       tags: [orders]
       operationId: listOrders
+      x-roles: [client, courier, admin]
       summary: Lister les commandes, du plus récent au plus ancien
       description: |
         Retourne une page des commandes DE L'APPELANT (identité lue dans le
@@ -79,6 +89,7 @@ paths:
     post:
       tags: [orders]
       operationId: createOrder
+      x-roles: [client]
       summary: Créer une commande dans un restaurant
       description: |
         Les prix sont lus en base, jamais fournis par le client : `totalCents`
@@ -115,6 +126,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -126,6 +139,7 @@ paths:
     get:
       tags: [orders]
       operationId: getOrder
+      x-roles: [client, courier, admin]
       summary: Voir une commande
       description: |
         Visible par son client, par le livreur qui la livre et par un admin.
@@ -149,10 +163,80 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+    patch:
+      tags: [orders]
+      operationId: updateOrderStatus
+      x-roles: [courier]
+      summary: Marquer une commande livrée (livreur)
+      description: |
+        Réservé au rôle `courier` (403 pour les autres rôles). Le livreur ne
+        peut agir que sur une commande qu'il livre : une autre commande donne
+        404, comme une commande inexistante. Seul passage permis :
+        `paid` → `delivered` ; tout autre passage donne 409
+        `INVALID_STATUS_TRANSITION`. Un statut inconnu est refusé en 422.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrderStatusRequest"
+      responses:
+        "200":
+          description: La commande, avec son nouveau statut.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/admin/orders:
+    get:
+      tags: [orders]
+      operationId: adminListOrders
+      x-roles: [admin]
+      summary: Lister toutes les commandes de tous les clients (admin)
+      description: |
+        Réservé au rôle `admin` : 403 pour un client ou un livreur, 401 sans
+        jeton. Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Une page de commandes, tous clients confondus.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /v1/orders/{id}/payments:
     post:
       tags: [payments]
       operationId: payOrder
+      x-roles: [client]
       summary: Payer une commande (rejouable)
       description: |
         Seul le client de la commande peut la payer : la commande d'un autre
@@ -190,6 +274,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -298,6 +384,7 @@ paths:
     get:
       tags: [users]
       operationId: getUser
+      x-roles: [client, courier, admin]
       summary: Voir le profil d'un utilisateur
       description: |
         Son propre profil ; un admin peut lire tous les profils. Le profil d'un
@@ -372,7 +459,9 @@ components:
 
     OrderStatus:
       type: string
-      enum: [pending, paid]
+      enum: [pending, paid, delivered]
+      description: >-
+        `pending` (créée), `paid` (payée), `delivered` (livrée, ajouté en 2.1.0).
 
     OrderItem:
       type: object
@@ -491,6 +580,16 @@ components:
                 type: integer
                 minimum: 1
                 maximum: 99
+
+    UpdateOrderStatusRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [delivered]
+          description: Seul statut qu'un livreur peut poser.
 
     PayOrderRequest:
       type: object
@@ -660,6 +759,20 @@ components:
               code: UNAUTHENTICATED
               message: "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization."
               details: []
+    Forbidden:
+      description: >-
+        Le jeton est valide, mais cette route est réservée à d'autres rôles
+        (`x-roles` de l'opération). La route est publique dans ce contrat :
+        répondre 403 ne révèle rien.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: FORBIDDEN
+              message: "Action réservée au rôle : admin."
+              details: []
     NotFound:
       description: Ressource inconnue (commande, restaurant, plat ou utilisateur).
       content:
@@ -674,7 +787,8 @@ components:
     Conflict:
       description: >-
         Conflit d'état : commande déjà payée avec une autre clé d'idempotence,
-        ou clé déjà utilisée pour une autre commande.
+        clé déjà utilisée pour une autre commande, ou changement de statut
+        impossible depuis le statut actuel.
       content:
         application/json:
           schema:
