@@ -490,3 +490,24 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 - Le rôle est figé dans le jeton : un compte rétrogradé garde ses anciens droits jusqu'à l'expiration (15 minutes au plus).
 - Les comptes du seed au hash factice échouent sans passer par Argon2 (réponse plus rapide) : leur existence se devine au chronomètre. Ils ne servent qu'au jeu de démonstration.
 - L'égalité des temps n'est pas mesurée statistiquement : elle repose sur le même calcul Argon2id dans les deux cas.
+
+## D19 – Durée de vie du jeton et expiration (bloc 2, étape 2)
+**Question de l'énoncé : quelle durée de vie, et que se passe-t-il quand il expire ?**
+
+**Choix :** **15 minutes** (`JWT_TTL_SECONDS=900`). La durée est configurable pour tester l'expiration sans attendre, mais bornée : une valeur hors de 1 à 900 empêche l'API de démarrer (pas de jeton de 24 h par erreur de configuration). À l'expiration : **401 `TOKEN_EXPIRED`**, « Le jeton a expiré : reconnectez-vous (POST /v1/tokens). » **Pas de jeton de rafraîchissement** (choix du groupe) : le client se reconnecte.
+
+**Parce que :**
+- Un jeton volé (journal, poste partagé, extension de navigateur) ne vaut que jusqu'à son expiration, et on ne peut pas le révoquer avant (D17). 15 minutes bornent la fenêtre de l'attaquant.
+- `TOKEN_EXPIRED` distinct de `UNAUTHENTICATED` : c'est le seul cas qu'on explique au client, parce que la réponse lui dit quoi faire (se reconnecter) et n'aide pas à fabriquer un jeton. Une signature fausse ou un jeton modifié reste `UNAUTHENTICATED`, sans détail.
+- L'expiration est vérifiée par `hono/jwt` (`exp`, en secondes UTC, aucune dépendance à un fuseau horaire).
+
+**Écarté :**
+- **Jeton de rafraîchissement** (jeton long en base, révocable, qui redonne un jeton d'accès) : meilleure expérience (pas de mot de passe toutes les 15 minutes), mais une route, une table et des tests de plus. À ajouter si l'application mobile le demande.
+- Durée longue (24 h, 7 jours) : la fenêtre d'un jeton volé devient une journée ou une semaine.
+- Durée non bornée dans la configuration : un `JWT_TTL_SECONDS=86400` passerait sans bruit.
+
+**Vérifié** (`test/expiry.test.ts`) : un jeton émis il y a 16 minutes → 401 `TOKEN_EXPIRED` avec « reconnectez-vous » ; **témoin** : un jeton émis il y a 14 minutes est accepté (le test n'est pas muet) ; plafond à 900 secondes. La preuve de l'étape attend réellement l'expiration avec `JWT_TTL_SECONDS=2`.
+
+**Limites assumées :**
+- Le client retape son mot de passe toutes les 15 minutes d'activité : acceptable pour le TP, gênant pour une vraie application.
+- Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.

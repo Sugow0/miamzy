@@ -3,6 +3,7 @@
 
 import type { MiddlewareHandler } from "hono";
 import { sign, verify } from "hono/jwt";
+import { JwtTokenExpired } from "hono/utils/jwt/types";
 import { ApiError } from "./errors";
 
 export const ROLES = ["client", "courier", "admin"] as const;
@@ -12,6 +13,9 @@ export type Role = (typeof ROLES)[number];
 export type Auth = { userId: string; role: Role };
 
 export type AuthConfig = { secret: string; ttlSeconds: number };
+
+/** Durée de vie maximale d'un jeton d'accès : 15 minutes (énoncé, D19). */
+export const MAX_TTL_SECONDS = 900;
 
 // L'algorithme est fixé côté serveur, jamais lu dans le jeton : un jeton qui
 // annonce `alg: none` ou un autre algorithme est refusé (étape 3).
@@ -24,6 +28,13 @@ export const unauthenticated = () =>
     401,
     "UNAUTHENTICATED",
     "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+  );
+
+export const tokenExpired = () =>
+  new ApiError(
+    401,
+    "TOKEN_EXPIRED",
+    "Le jeton a expiré : reconnectez-vous (POST /v1/tokens).",
   );
 
 export function signAccessToken(
@@ -51,9 +62,11 @@ export async function verifyAccessToken(
   let payload: Record<string, unknown>;
   try {
     payload = await verify(token, config.secret, ALG);
-  } catch {
-    // On ne dit pas au client ce qui cloche (signature, format, algorithme) :
-    // ce serait l'aider à fabriquer un jeton.
+  } catch (err) {
+    // Seule l'expiration est dite au client : elle lui dit quoi faire (se
+    // reconnecter) et n'aide pas à fabriquer un jeton. Tous les autres cas
+    // (signature, format, algorithme) donnent la même réponse.
+    if (err instanceof JwtTokenExpired) throw tokenExpired();
     throw unauthenticated();
   }
   const { sub, role } = payload;
