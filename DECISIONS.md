@@ -717,3 +717,33 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 - Le livreur ne peut pas annuler une livraison marquée par erreur.
 
 **Preuve de l'étape 5** (`preuves/bloc2/etape-5/`, base fraîchement seedée) : `GET /v1/admin/orders` avec l'admin → 200, 100 commandes de 100 clients différents sur la première page (contre 25 commandes d'un seul client pour `client1` sur `GET /v1/orders`) ; avec un client → 403 `FORBIDDEN` ; sans jeton → 401. Sur une commande de `client1` livrée par le livreur de démo : le client → 403 et statut toujours `paid` ; le livreur → 200 et `delivered` en base ; une seconde fois → 409. **Erreur corrigée :** la première capture annonçait « appartenant à client1 » sans que la requête le garantisse (le livreur livre 1 000 commandes de clients variés) ; la requête filtre maintenant le client et le livreur, et la ligne affiche les deux, lus en base.
+
+## D27 – Combien d'essais, quel délai de blocage (bloc 2, étape 6)
+**Question de l'énoncé : combien d'essais, et quel délai de blocage ?**
+
+**Choix (groupe) :** **5 échecs** sur un même compte en **15 minutes** bloquent la connexion à ce compte pendant **15 minutes**.
+- Le 6e appel reçoit **429 `LOGIN_LOCKED`** avec `Retry-After` (secondes restantes : 900 juste après le blocage, 300 dix minutes plus tard).
+- **Pendant le blocage, même le bon mot de passe est refusé.** Le contrôle se fait **avant** la vérification du mot de passe (`guard.assertAllowed(account)` dans `src/routes/tokens.ts`) : sinon une réponse 201 au milieu des 429 dirait à l'attaquant qu'il a trouvé.
+- Une connexion réussie remet le compteur du compte à zéro. À la fin d'un blocage, le compte a de nouveau 5 essais.
+- Fenêtre fixe qui commence au premier échec (`src/login-guard.ts`) : 4 échecs puis un 5e 16 minutes plus tard ne bloquent pas. Proposition de l'agent, le groupe avait fixé le seuil et la durée, pas la façon de compter.
+- **Clé du compte : l'e-mail tapé, qu'il existe ou non.** Un e-mail inconnu se bloque comme un vrai : sinon, « bloqué après 5 essais » contre « jamais bloqué » révélerait quels comptes existent (même raison que le corps identique en D18).
+- **Journal :** chaque échec écrit une ligne `[connexion] échec compte=<id ou inconnu> ip=<adresse> échecs=n/5`, avec `-> compte bloqué` au 5e. Ni le mot de passe tenté, ni l'e-mail tapé : un utilisateur tape parfois son mot de passe dans le champ e-mail. L'id du compte suffit pour enquêter. Proposition de l'agent, à valider par le groupe.
+
+**Parce que :**
+- 5 essais suffisent à un humain qui se trompe (faute de frappe, majuscule) ; un attaquant ne teste plus que 5 mots de passe par quart d'heure, soit 480 par jour et par compte, contre des millions sans limite.
+- 15 minutes : assez long pour rendre une liste de mots de passe inutilisable, assez court pour qu'un vrai utilisateur bloqué attende plutôt que d'appeler le support.
+
+**Écarté :**
+- Blocage définitif jusqu'à intervention d'un admin : un attaquant bloquerait n'importe quel compte pour toujours avec 5 requêtes.
+- Délai croissant (1 s, 2 s, 4 s…) : plus fin, mais plus difficile à expliquer et à tester ; le blocage fixe répond à l'énoncé.
+- Un CAPTCHA après 3 échecs : il faudrait un front et un service tiers.
+
+**Vérifié** (`test/brute-force.test.ts`, 7 tests, horloge injectée : aucun test n'attend 15 vraies minutes) : 5 × 401 puis 429 `LOGIN_LOCKED` et `Retry-After: 900` ; bon mot de passe 10 min plus tard → 429, `Retry-After: 300`, aucun jeton ; 15 min plus tard → 201 ; une réussite remet le compteur à zéro ; des échecs étalés sur plus de 15 minutes ne bloquent pas ; un e-mail inconnu se bloque pareil ; 5 lignes de journal, la 5e « échecs=5/5 -> compte bloqué », aucune ne contient le mot de passe ni l'e-mail tapés.
+
+**Sabotage** (sur une copie de sauvegarde) : retirer `guard.assertAllowed(account)`. Résultat : exactement 3 tests rouges, ceux qui attendent le 429 (le 6e appel, le bon mot de passe pendant le blocage, l'e-mail inconnu). Les autres restent verts : le compteur continue de compter, seul le refus a disparu.
+
+**Limites assumées :**
+- **Déni de service ciblé :** n'importe qui peut bloquer le compte d'un autre 15 minutes avec 5 mauvais mots de passe. C'est le prix d'un blocage par compte ; le blocage reste court, et le journal montre d'où viennent les essais.
+- Compteurs en mémoire du processus, comme le limiteur (D10) : un redémarrage les remet à zéro, et plusieurs serveurs ont chacun les leurs. En production : Redis, ou une table.
+- La mémoire est bornée à 100 000 comptes suivis : au-delà, les plus anciens sont oubliés. Un attaquant qui essaie 100 000 e-mails différents peut faire oublier le compteur d'un compte. La limite par IP (D28) rend cela coûteux.
+- L'adresse IP est une donnée personnelle (RGPD) : le journal de sécurité est un intérêt légitime, mais il faut une durée de conservation (non définie ici).

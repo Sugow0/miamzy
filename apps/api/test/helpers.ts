@@ -1,6 +1,7 @@
 import { SQL } from "bun";
 import { createApp } from "../src/app";
 import { type AuthConfig, type Role, signAccessToken } from "../src/auth";
+import type { LoginGuardConfig } from "../src/login-guard";
 import type { RateLimitConfig } from "../src/rate-limit";
 
 export const sql = new SQL(process.env.TEST_DATABASE_URL as string);
@@ -74,9 +75,11 @@ export async function makeUser(role: Role = "client", firstName = "Autre") {
 export function makeApp(
   rateLimit: Partial<RateLimitConfig> = {},
   db: SQL = sql,
+  loginGuard: Partial<LoginGuardConfig> = {},
 ) {
   return createApp(db, {
     auth: TEST_AUTH,
+    loginGuard,
     rateLimit: {
       capacity: 100_000,
       refillPerSec: 100_000,

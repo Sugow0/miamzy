@@ -4,7 +4,9 @@ import type { components } from "../api";
 import { type AuthConfig, type Role, signAccessToken } from "../auth";
 import { ApiError } from "../errors";
 import { type Env, publicOperation, readBody } from "../http";
+import type { LoginGuard } from "../login-guard";
 import { hashPassword, verifyPassword } from "../passwords";
+import { clientKey } from "../rate-limit";
 
 type Token = components["schemas"]["Token"];
 type CreateTokenRequest = components["schemas"]["CreateTokenRequest"];
@@ -27,7 +29,12 @@ async function passwordMatches(password: string, hash: string) {
   }
 }
 
-export function tokensRoutes(sql: SQL, auth: AuthConfig) {
+export function tokensRoutes(
+  sql: SQL,
+  auth: AuthConfig,
+  guard: LoginGuard,
+  trustProxy: boolean,
+) {
   const app = new Hono<Env>();
 
   app.post(
@@ -35,17 +42,34 @@ export function tokensRoutes(sql: SQL, auth: AuthConfig) {
     // Publique par intention : c'est ici qu'on obtient un jeton.
     publicOperation("createToken", async (c) => {
       const body = await readBody<CreateTokenRequest>(c, "createToken");
+      // Clé du compte : l'e-mail tapé, qu'il existe ou non. Compter aussi les
+      // e-mails inconnus évite qu'un blocage révèle qu'un compte existe.
+      const account = body.email.toLowerCase();
+      // Avant toute vérification : pendant un blocage, même le bon mot de passe
+      // est refusé, sinon l'attaquant saurait quand il a trouvé.
+      guard.assertAllowed(account);
+
       const [user]: { id: string; role: Role; password_hash: string }[] =
         await sql`
           SELECT id, role, password_hash FROM users
-          WHERE email = ${body.email.toLowerCase()}`;
+          WHERE email = ${account}`;
 
       const ok = await passwordMatches(
         body.password,
         user ? user.password_hash : await DECOY_HASH,
       );
       // Même erreur, même corps, compte inconnu ou mauvais mot de passe.
-      if (!user || !ok) throw invalidCredentials();
+      if (!user || !ok) {
+        const { account: counted, maxAccount } = guard.failure(account);
+        // Journal de sécurité : ni le mot de passe tenté, ni l'e-mail tapé (un
+        // utilisateur tape parfois son mot de passe dans le champ e-mail).
+        // L'id du compte suffit pour enquêter ; « inconnu » sinon.
+        console.warn(
+          `[connexion] échec compte=${user ? user.id : "inconnu"} ip=${clientKey(c, trustProxy)} échecs=${counted.failures}/${maxAccount}${counted.locked ? " -> compte bloqué" : ""}`,
+        );
+        throw invalidCredentials();
+      }
+      guard.success(account);
 
       // Le jeton ne contient que l'identité, le rôle et les dates (D18) :
       // il est lisible par quiconque l'intercepte.
