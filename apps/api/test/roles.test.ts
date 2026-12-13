@@ -63,3 +63,86 @@ describe("rôles déclarés dans le contrat (bloc 2, étape 5)", () => {
     expect(await count("orders")).toBe(1);
   });
 });
+
+describe("routes réservées (bloc 2, étape 5)", () => {
+  let bob: Awaited<ReturnType<typeof makeUser>>;
+  beforeEach(async () => {
+    bob = await makeUser("client", "Bob");
+    await createOrder(call, w);
+    await createOrder(call, w, { token: bob.token });
+  });
+
+  test("la route admin liste les commandes de tous les clients", async () => {
+    const admin = await makeUser("admin");
+    const res = await call("/v1/admin/orders", { token: admin.token });
+    expect(res.status).toBe(200);
+    const owners = new Set(
+      res.body.data.map((o: { userId: string }) => o.userId),
+    );
+    expect(owners).toEqual(new Set([w.userId, bob.id]));
+  });
+
+  test("la route admin : 403 pour un client et un livreur, 401 sans jeton", async () => {
+    const courier = await makeUser("courier");
+    const asClient = await call("/v1/admin/orders");
+    const asCourier = await call("/v1/admin/orders", { token: courier.token });
+    const anonymous = await call("/v1/admin/orders", { token: null });
+    expect(asClient.status).toBe(403);
+    expect(asClient.body.error.message).toBe(
+      "Action réservée au rôle : admin.",
+    );
+    expect(asClient.body.data).toBeUndefined();
+    expect(asCourier.status).toBe(403);
+    expect(anonymous.status).toBe(401);
+  });
+});
+
+describe("marquer une commande livrée (bloc 2, étape 5)", () => {
+  let courier: Awaited<ReturnType<typeof makeUser>>;
+  let orderId: string;
+  const deliver = (
+    token: string | undefined,
+    id = orderId,
+    status = "delivered",
+  ) => call(`/v1/orders/${id}`, { method: "PATCH", token, json: { status } });
+  const statusOf = async (id = orderId) =>
+    (await sql`SELECT status FROM orders WHERE id = ${id}`)[0].status as string;
+
+  beforeEach(async () => {
+    courier = await makeUser("courier", "Karim");
+    orderId = (await createOrder(call, w)).body.id;
+    await sql`UPDATE orders SET status = 'paid', courier_id = ${courier.id} WHERE id = ${orderId}`;
+  });
+
+  test("le livreur passe sa commande payée à « livrée »", async () => {
+    const res = await deliver(courier.token);
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("delivered");
+    expect(await statusOf()).toBe("delivered");
+  });
+
+  test("le client ne peut pas : 403, statut inchangé", async () => {
+    const res = await deliver(undefined);
+    expect(res.status).toBe(403);
+    expect(res.body.error.message).toBe("Action réservée au rôle : courier.");
+    expect(await statusOf()).toBe("paid");
+  });
+
+  test("un autre livreur : 404, comme une commande inexistante, statut inchangé", async () => {
+    const other = await makeUser("courier", "Paul");
+    const res = await deliver(other.token);
+    expect(res.status).toBe(404);
+    expect(await statusOf()).toBe("paid");
+  });
+
+  test("une commande pas encore payée, ou déjà livrée : 409", async () => {
+    await sql`UPDATE orders SET status = 'pending' WHERE id = ${orderId}`;
+    const pending = await deliver(courier.token);
+    expect(pending.status).toBe(409);
+    expect(pending.body.error.code).toBe("INVALID_STATUS_TRANSITION");
+    expect(await statusOf()).toBe("pending");
+
+    await sql`UPDATE orders SET status = 'delivered' WHERE id = ${orderId}`;
+    expect((await deliver(courier.token)).status).toBe(409);
+  });
+});

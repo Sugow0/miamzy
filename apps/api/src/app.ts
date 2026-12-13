@@ -8,6 +8,7 @@ import {
   type RateLimitConfig,
   rateLimit,
 } from "./rate-limit";
+import { adminRoutes } from "./routes/admin";
 import { ordersRoutes } from "./routes/orders";
 import { paymentsRoutes } from "./routes/payments";
 import { tokensRoutes } from "./routes/tokens";
@@ -45,6 +46,7 @@ export function createApp(sql: SQL, options: AppOptions) {
   app.route("/v1/orders", ordersRoutes(sql));
   app.route("/v1/orders", paymentsRoutes(sql));
   app.route("/v1/users", usersRoutes(sql));
+  app.route("/v1/admin", adminRoutes(sql));
   app.route("/v1/tokens", tokensRoutes(sql, options.auth));
 
   app.notFound((c) =>

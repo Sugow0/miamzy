@@ -688,3 +688,30 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Limites assumées :**
 - `x-roles` est une extension maison : les outils OpenAPI standards (générateurs de clients, documentation) l'affichent sans la comprendre.
 - Le rôle vient du jeton : un changement de rôle prend effet à l'expiration du jeton (D18).
+
+## D26 – Les routes réservées (bloc 2, étape 5)
+**Question de l'énoncé : quelles routes sont réservées, et à quel rôle ?**
+
+**Choix :**
+
+| Route | Réservée à | Ce qu'elle fait |
+|---|---|---|
+| `GET /v1/admin/orders` | `admin` | Toutes les commandes de tous les clients, même pagination que `GET /v1/orders` (curseur, 100 au plus). Seule route dont le périmètre est « tout ». |
+| `PATCH /v1/orders/{id}` `{"status":"delivered"}` | `courier` | Passe une commande **qu'il livre** de `paid` à `delivered`. |
+| `POST /v1/orders`, `POST /v1/orders/{id}/payments` | `client` | Commander et payer (un livreur ou un admin reçoit 403). |
+
+**Passage à « livrée » :** une seule requête fait les trois contrôles, `UPDATE orders SET status = 'delivered' WHERE id = $1 AND courier_id = $moi AND status = 'paid'`. Si rien n'est mis à jour, une relecture dit pourquoi : pas une de ses livraisons → 404 (comme à l'étape 4) ; une de ses livraisons mais pas payée, ou déjà livrée → 409 `INVALID_STATUS_TRANSITION` avec le statut actuel. Le corps n'accepte que `delivered` (enum du contrat) : un statut inconnu est refusé en 422 avant le handler.
+
+**Parce que :**
+- Une route admin **séparée** plutôt que `GET /v1/orders` qui renverrait tout pour l'admin : un bug sur le rôle dans la route partagée ouvrirait toutes les commandes à n'importe quel client. Ici, la seule route qui renvoie tout est fermée à tout autre rôle par le contrat (D25).
+- La logique de pagination est partagée (`orderPage(sql, params, scope)`), et le périmètre (`scope`) est toujours fourni par la route, jamais par la requête : la route admin passe `true`, la route client passe `user_id = moi`.
+- `UPDATE … WHERE … AND status = 'paid'` en une requête : deux livreurs (ou deux clics) simultanés ne peuvent pas « livrer » deux fois, et il n'y a pas de fenêtre entre la lecture du statut et l'écriture.
+- L'admin ne livre pas (D14) : séparer « voir » et « agir ».
+
+**Écarté :** `POST /v1/orders/{id}/delivery` (un verbe déguisé en ressource ; `PATCH` du statut correspond à ce que demande l'étape 7, « un statut qui n'existe pas : 422 ») ; laisser l'admin changer n'importe quel statut (pas demandé, et un compte admin volé pourrait marquer livrées des commandes jamais livrées).
+
+**Vérifié** (`test/roles.test.ts`, 6 tests de plus, 90 au total) : la route admin renvoie les commandes de Léa **et** de Bob ; client → 403 « Action réservée au rôle : admin. » sans aucune donnée, livreur → 403, sans jeton → 401 ; le livreur passe sa commande payée à `delivered` (base comprise) ; le client → 403 « … rôle : courier. », statut inchangé ; un autre livreur → 404, statut inchangé ; commande `pending` puis déjà `delivered` → 409, statut inchangé.
+
+**Limites assumées :**
+- Aucun historique des changements de statut (qui a livré, quand) : il faudrait une table d'événements.
+- Le livreur ne peut pas annuler une livraison marquée par erreur.

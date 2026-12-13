@@ -10,6 +10,8 @@ type Order = components["schemas"]["Order"];
 type OrderItem = components["schemas"]["OrderItem"];
 type OrderPage = components["schemas"]["OrderPage"];
 type CreateOrderRequest = components["schemas"]["CreateOrderRequest"];
+type UpdateOrderStatusRequest =
+  components["schemas"]["UpdateOrderStatusRequest"];
 
 type OrderRow = {
   id: string;
@@ -120,36 +122,46 @@ export async function fetchOrder(
   return (await withItems(sql, rows))[0] ?? null;
 }
 
+export type PageParams = { limit: number; cursor?: string };
+
+/**
+ * Une page de commandes, du plus récent au plus ancien. `scope` est la condition
+ * qui dit lesquelles l'appelant a le droit de voir : elle est toujours fournie
+ * par la route, jamais par la requête du client.
+ */
+export async function orderPage(
+  sql: SQL,
+  params: PageParams,
+  scope: SQL.Query<unknown>,
+): Promise<OrderPage> {
+  const { limit } = params;
+  const after = params.cursor ? decodeCursor(params.cursor) : null;
+  // On lit limit + 1 lignes : la ligne en trop dit s'il existe une page suivante.
+  const rows: OrderRow[] = await sql`
+    SELECT id, user_id, restaurant_id, status, total_cents, discount_cents, promo_code, currency, created_at
+    FROM orders
+    WHERE ${scope}
+    ${after ? sql`AND id < ${after}` : sql``}
+    ORDER BY id DESC
+    LIMIT ${limit + 1}`;
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const last = page.at(-1);
+  return {
+    data: await withItems(sql, page),
+    nextCursor: hasMore && last ? encodeCursor(last.id) : null,
+  };
+}
+
 export function ordersRoutes(sql: SQL) {
   const app = new Hono<Env>();
 
   app.get(
     "/",
-    operation<{ limit: number; cursor?: string }>(
-      "listOrders",
-      async (c, params, auth) => {
-        const { limit } = params;
-        const after = params.cursor ? decodeCursor(params.cursor) : null;
-        // On lit limit + 1 lignes : la ligne en trop dit s'il existe une page suivante.
-        const rows: OrderRow[] = await sql`
-          SELECT id, user_id, restaurant_id, status, total_cents, discount_cents, promo_code, currency, created_at
-          FROM orders
-          WHERE true
-          ${after ? sql`AND id < ${after}` : sql``}
-          -- L'identité vient du jeton vérifié, jamais d'un paramètre de la requête.
-          AND ${ownOrders(sql, auth)}
-          ORDER BY id DESC
-          LIMIT ${limit + 1}`;
-        const hasMore = rows.length > limit;
-        const page = hasMore ? rows.slice(0, limit) : rows;
-        const last = page.at(-1);
-        const body: OrderPage = {
-          data: await withItems(sql, page),
-          nextCursor: hasMore && last ? encodeCursor(last.id) : null,
-        };
-        return c.json(body, 200);
-      },
-    ),
+    operation<PageParams>("listOrders", async (c, params, auth) => {
+      // L'identité vient du jeton vérifié, jamais d'un paramètre de la requête.
+      return c.json(await orderPage(sql, params, ownOrders(sql, auth)), 200);
+    }),
   );
 
   app.get(
@@ -292,6 +304,40 @@ export function ordersRoutes(sql: SQL) {
       const order = (await fetchOrder(sql, orderId)) as Order;
       c.header("Location", `/v1/orders/${order.id}`);
       return c.json(order, 201);
+    }),
+  );
+
+  app.patch(
+    "/:id",
+    operation<{ id: string }>("updateOrderStatus", async (c, { id }, auth) => {
+      // Rôle `courier` déjà contrôlé par operation() (x-roles du contrat).
+      const body = await readBody<UpdateOrderStatusRequest>(
+        c,
+        "updateOrderStatus",
+      );
+      // Une seule requête fait les trois contrôles : la commande existe, il la
+      // livre, et elle est payée. Aucun « lire puis écrire » entre deux requêtes.
+      const [updated] = await sql`
+        UPDATE orders SET status = ${body.status}
+        WHERE id = ${id} AND courier_id = ${auth.userId} AND status = 'paid'
+        RETURNING id`;
+      if (!updated) {
+        const [mine] = await sql`
+          SELECT status FROM orders WHERE id = ${id} AND courier_id = ${auth.userId}`;
+        // Pas une de ses livraisons : introuvable, comme à l'étape 4 (D24).
+        if (!mine) {
+          throw notFound(
+            "ORDER_NOT_FOUND",
+            "Aucune commande ne porte cet identifiant.",
+          );
+        }
+        throw new ApiError(
+          409,
+          "INVALID_STATUS_TRANSITION",
+          `Seule une commande payée peut être marquée livrée (statut actuel : ${mine.status}).`,
+        );
+      }
+      return c.json((await fetchOrder(sql, id)) as Order, 200);
     }),
   );
 
