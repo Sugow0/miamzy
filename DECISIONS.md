@@ -775,3 +775,26 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Limites assumées :**
 - Derrière un proxy, `TRUST_PROXY=true` est indispensable : sinon toutes les requêtes ont l'IP du proxy, et 20 fautes de frappe de 20 personnes bloquent tout le monde.
 - Un attaquant qui dispose de milliers d'IP et essaie 4 mots de passe par compte passe sous les deux seuils. Il teste alors 4 mots de passe par compte et par quart d'heure : c'est lent, et c'est pour cela que D15 impose 12 caractères au moins.
+
+## D29 – La limite du TP 1 suffit-elle pour la connexion ? (bloc 2, étape 6)
+**Question de l'énoncé : votre limite du TP 1 (étape 6) suffit-elle pour cette route ?**
+
+**Réponse : non.** Elle reste en place, devant toutes les routes, mais elle ne répond pas à la même question.
+
+| | Limite du TP 1 (D10) | Anti force brute (D27, D28) |
+|---|---|---|
+| Ce qu'elle compte | **toutes** les requêtes d'une IP, réussies ou non | les **échecs** de connexion |
+| Clé | l'IP | le compte **et** l'IP |
+| Seuil | 60 en rafale, puis 1 par seconde | 5 par compte, 20 par IP, en 15 minutes |
+| Mots de passe testables sur un compte, par jour, depuis une IP | environ **86 000** (3 600 par heure × 24) | **480** (5 par quart d'heure) |
+| Depuis 1 000 IP | 86 millions | toujours **480** : le compteur suit le compte |
+| Pendant le blocage, le bon mot de passe | accepté dès qu'un jeton se libère | **refusé** |
+
+**Parce que :**
+- Elle protège le **serveur** (débit), pas le **compte** : un attaquant patient reste sous 1 requête par seconde et teste 86 000 mots de passe par jour sans jamais voir un 429.
+- Elle compte les requêtes, pas les échecs : un utilisateur qui recharge la page consomme autant qu'un attaquant, et un attaquant avec beaucoup d'IP n'est jamais freiné.
+- La resserrer pour toutes les routes (par exemple 5 par quart d'heure) rendrait l'API inutilisable ; un seuil propre à la connexion ne gêne que les mots de passe faux.
+
+**Écarté :** une deuxième instance du limiteur du TP 1 montée sur `/v1/tokens` seulement, avec un seuil bas. Elle compterait aussi les connexions réussies, ne suivrait que l'IP (pas le compte), et laisserait passer le bon mot de passe pendant le blocage.
+
+**Vérifié** (`test/brute-force.test.ts`, 102 tests au total) : avec les réglages de production du limiteur (60 en rafale, 1/s) et la même horloge, 61 essais sur un compte donnent 5 × `401`, puis 55 × `LOGIN_LOCKED`, puis `RATE_LIMITED` au 61e seulement. Sans le blocage du compte, les 60 premiers mots de passe auraient été vérifiés.

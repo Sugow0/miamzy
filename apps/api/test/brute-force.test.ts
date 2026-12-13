@@ -141,3 +141,25 @@ describe("échecs comptés aussi par adresse IP (bloc 2, étape 6)", () => {
     expect((await login(PASSWORD)).status).toBe(429);
   });
 });
+
+describe("la limite du TP 1 ne suffit pas pour la connexion (bloc 2, étape 6)", () => {
+  test("avec la limite globale par défaut (60 en rafale, 1/s), 60 essais passent : le blocage du compte arrête dès le 6e", async () => {
+    // Mêmes réglages que la production (D10), même horloge que le garde.
+    call = client(
+      makeApp({ capacity: 60, refillPerSec: 1, now: () => clock }, undefined, {
+        now: () => clock,
+      }),
+    );
+    const codes: string[] = [];
+    for (let i = 1; i <= 61; i++) {
+      const res = await login(`essai numéro ${i}`);
+      codes.push(res.status === 401 ? "401" : res.body.error.code);
+    }
+    // Les 5 premiers essais sont vraiment vérifiés, puis le compte est bloqué.
+    expect(codes.slice(0, 5)).toEqual(Array(5).fill("401"));
+    expect(codes.slice(5, 60)).toEqual(Array(55).fill("LOGIN_LOCKED"));
+    // La limite globale, elle, ne se déclenche qu'au 61e appel : seule, elle
+    // aurait laissé vérifier 60 mots de passe en rafale, puis 1 par seconde.
+    expect(codes[60]).toBe("RATE_LIMITED");
+  });
+});
