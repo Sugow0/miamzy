@@ -1,0 +1,83 @@
+# Intégration continue : les mêmes contrôles que « avant de dire c'est fini »
+# (CONTRIBUTING-AGENT.md), sur chaque pull request, quelle que soit sa base
+# (les PR du TP sont empilées), et sur chaque push vers main.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Branche de PR : un groupe par branche, un push récent annule le run précédent.
+# Push vers main : un groupe par commit, donc aucun run n'est annulé ni remplacé
+# en file d'attente (GitHub n'en garde qu'un seul en attente par groupe).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    # Image épinglée : ubuntu-latest change de version sans commit ici.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    services:
+      # Même image que docker-compose.yml. Base jetable, détruite avec le job :
+      # son mot de passe n'est pas un secret et ne sert nulle part ailleurs.
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: miamzy
+          POSTGRES_PASSWORD: ci_only_not_a_secret
+          POSTGRES_DB: miamzy
+        ports:
+          - 5434:5432
+        # Contrôle en TCP : pendant sa première initialisation, l'image lance un
+        # serveur temporaire qui n'écoute que sur le socket Unix.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U miamzy -d miamzy"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+
+    env:
+      # Les scripts lisent ../../.env s'il existe ; en CI il n'existe pas, et les
+      # variables ci-dessous suffisent (une variable d'environnement l'emporte
+      # sur le fichier). test/setup.ts n'accepte qu'une base locale « *_test ».
+      # VALIDATE_RESPONSES vaut "true" par défaut dans test/setup.ts.
+      TEST_DATABASE_URL: postgres://miamzy:ci_only_not_a_secret@localhost:5434/miamzy_test
+
+    steps:
+      # Épinglées par SHA (un tag peut être déplacé en amont) ; la version en commentaire.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Aucune étape n'utilise le jeton : on ne le laisse pas dans .git/config
+          # pendant que bun install exécute les scripts des dépendances.
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          # Version écrite ici seulement : déclarer packageManager dans package.json
+          # bloque les postes qui gèrent Bun avec proto (voir DECISIONS.md).
+          bun-version: 1.3.13
+
+      - name: Installer (lockfile figé)
+        run: bun install --frozen-lockfile
+
+      - name: Lint (Biome)
+        run: bun run lint
+
+      - name: Types (tsc)
+        run: bun run typecheck
+
+      - name: Types OpenAPI à jour avec le contrat
+        # api.d.ts ne se modifie jamais à la main : on le régénère et on exige zéro différence.
+        run: |
+          bun run gen:types
+          git diff --exit-code -- apps/api/src/api.d.ts
+
+      - name: Tests
+        run: bun run test
