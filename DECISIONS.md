@@ -536,3 +536,24 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 **Sabotage** (fait à la main, fichier restauré par git) : remplacer `verify(...)` par `decode(token).payload`, c'est-à-dire « lire au lieu de vérifier ». Résultat : 4 tests rouges sur 69, exactement les 3 tests de falsification ci-dessus et le test du jeton expiré (`decode` ne regarde pas non plus `exp`). Aucun test sans rapport n'a cassé. Le sabotage sera rejoué par script à l'étape 11.
 
 **Limite assumée :** la sécurité repose entièrement sur le secret de la clé (`JWT_SECRET`). Une clé courte ou fuitée permet de signer de vrais faux jetons : longueur et absence de fuite sont traitées à l'étape 9.
+
+## D21 – Un jeton sans signature est refusé (bloc 2, étape 3)
+**Question de l'énoncé : que fait votre API d'un jeton sans signature ?**
+
+**Réponse :** elle le refuse en **401 `UNAUTHENTICATED`**, comme tout autre jeton invalide, sans dire pourquoi. Trois formes de « jeton sans signature » sont testées :
+
+| Jeton forgé | Ce que tente l'attaquant | Refusé par |
+|---|---|---|
+| En-tête `{"alg":"none"}` (et `None`, `NONE`), signature vide | Faire croire que le jeton n'a pas besoin de signature | `hono/jwt` : `none` n'est pas un algorithme accepté (`JwtHeaderInvalid`) |
+| En-tête `HS256` gardé, signature retirée (`a.b.` ou `a.b`) | Garder un en-tête crédible sans signer | La signature recalculée ne correspond pas |
+| Signé avec **notre** clé mais en `HS512` | Changer d'algorithme (confusion d'algorithme) | Notre code : l'algorithme attendu est fixé à `HS256` (D17) |
+
+**Parce que :** la vulnérabilité historique `alg: none` venait de bibliothèques qui lisaient l'algorithme **dans le jeton** et acceptaient « aucun ». Notre code ne lit jamais l'algorithme dans le jeton : il impose `HS256`.
+
+**Vérifié** (`test/forgery.test.ts`, 3 tests de plus, 72 au total) : les 3 variantes `none`, les 2 jetons sans signature et le jeton HS512 → 401.
+
+**Sabotage** (fait à la main, fichier restauré par git) : faire confiance à l'algorithme annoncé par le jeton (`verify(jeton, clé, decode(jeton).header.alg)`). Résultat : 1 test rouge sur 72, exactement celui du HS512. Les variantes `none` restent refusées même sabotées, parce que `hono/jwt` n'implémente pas `none` : c'est la bibliothèque qui protège ici, pas notre code. On l'écrit plutôt que de s'en attribuer le mérite.
+
+**Erreur commise et corrigée :** la première version du sabotage importait `decodeHeader`, que `hono/jwt` n'exporte pas. Tous les fichiers de test ont planté au chargement (« 0 pass, 12 fail ») : un faux résultat qui aurait pu passer pour une preuve. Seule la lecture de l'erreur l'a montré (même piège qu'en D12).
+
+**Limite assumée :** la protection contre `none` dépend en partie de `hono/jwt` (version épinglée 4.13.19). Une mise à jour de la bibliothèque doit être suivie des tests de ce fichier.

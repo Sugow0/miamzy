@@ -67,6 +67,39 @@ describe("un jeton qu'on ne peut pas modifier (bloc 2, étape 3)", () => {
     expect(res.body.error.code).toBe("UNAUTHENTICATED");
   });
 
+  test('jeton non signé, en-tête alg "none" : 401', async () => {
+    const payload = b64url({
+      sub: w.userId,
+      role: "admin",
+      iat: now(),
+      exp: now() + 600,
+    });
+    for (const alg of ["none", "None", "NONE"]) {
+      const unsigned = `${b64url({ alg, typ: "JWT" })}.${payload}.`;
+      const res = await call("/v1/orders", { token: unsigned });
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe("UNAUTHENTICATED");
+    }
+  });
+
+  test("jeton dont on a retiré la signature (en-tête HS256 gardé) : 401", async () => {
+    const [header, payload] = (await tokenFor(w.userId)).split(".");
+    for (const stripped of [`${header}.${payload}.`, `${header}.${payload}`]) {
+      const res = await call("/v1/orders", { token: stripped });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  test("jeton signé avec la bonne clé mais un autre algorithme (HS512) : 401", async () => {
+    const otherAlg = await sign(
+      { sub: w.userId, role: "admin", iat: now(), exp: now() + 600 },
+      TEST_AUTH.secret,
+      "HS512",
+    );
+    const res = await call("/v1/orders", { token: otherAlg });
+    expect(res.status).toBe(401);
+  });
+
   test("témoin : le même contenu signé avec la bonne clé est accepté", async () => {
     const genuine = await sign(
       { sub: w.userId, role: "client", iat: now(), exp: now() + 600 },
