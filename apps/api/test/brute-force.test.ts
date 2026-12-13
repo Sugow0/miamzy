@@ -103,3 +103,41 @@ describe("blocage d'un compte après 5 échecs (bloc 2, étape 6)", () => {
     }
   });
 });
+
+describe("échecs comptés aussi par adresse IP (bloc 2, étape 6)", () => {
+  // Pulvérisation : un mot de passe courant essayé sur beaucoup de comptes,
+  // moins de 5 fois chacun. Le compteur par compte ne voit rien.
+  test("20 échecs depuis une IP sur 20 comptes différents : le 21e appel est bloqué, même sur le bon compte", async () => {
+    for (let i = 1; i <= 20; i++) {
+      const res = await login("motdepasse123", `cible${i}@example.test`);
+      expect(res.status).toBe(401);
+    }
+    const blocked = await login(PASSWORD);
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe("LOGIN_LOCKED");
+    expect(blocked.headers.get("retry-after")).toBe("900");
+  });
+
+  test("une autre IP n'est pas touchée par le blocage de la première", async () => {
+    for (let i = 1; i <= 20; i++)
+      await login("motdepasse123", `cible${i}@example.test`);
+    const other = await login(PASSWORD, EMAIL, "203.0.113.50");
+    expect(other.status).toBe(201);
+  });
+
+  test("le blocage du compte tient même si chaque essai vient d'une IP différente", async () => {
+    for (let i = 1; i <= 5; i++) {
+      await login(`essai ${i}`, EMAIL, `203.0.113.${i}`);
+    }
+    const res = await login(PASSWORD, EMAIL, "203.0.113.99");
+    expect(res.status).toBe(429);
+  });
+
+  test("se connecter à son propre compte ne remet pas le compteur de l'IP à zéro", async () => {
+    for (let i = 1; i <= 19; i++)
+      await login("motdepasse123", `cible${i}@example.test`);
+    expect((await login(PASSWORD)).status).toBe(201);
+    await login("motdepasse123", "cible20@example.test");
+    expect((await login(PASSWORD)).status).toBe(429);
+  });
+});

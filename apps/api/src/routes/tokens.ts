@@ -45,9 +45,12 @@ export function tokensRoutes(
       // Clé du compte : l'e-mail tapé, qu'il existe ou non. Compter aussi les
       // e-mails inconnus évite qu'un blocage révèle qu'un compte existe.
       const account = body.email.toLowerCase();
+      // Clé de l'IP : arrête celui qui essaie un mot de passe courant sur
+      // beaucoup de comptes différents, 4 essais chacun (D28).
+      const ip = clientKey(c, trustProxy);
       // Avant toute vérification : pendant un blocage, même le bon mot de passe
       // est refusé, sinon l'attaquant saurait quand il a trouvé.
-      guard.assertAllowed(account);
+      guard.assertAllowed(account, ip);
 
       const [user]: { id: string; role: Role; password_hash: string }[] =
         await sql`
@@ -60,12 +63,12 @@ export function tokensRoutes(
       );
       // Même erreur, même corps, compte inconnu ou mauvais mot de passe.
       if (!user || !ok) {
-        const { account: counted, maxAccount } = guard.failure(account);
+        const counted = guard.failure(account, ip);
         // Journal de sécurité : ni le mot de passe tenté, ni l'e-mail tapé (un
         // utilisateur tape parfois son mot de passe dans le champ e-mail).
         // L'id du compte suffit pour enquêter ; « inconnu » sinon.
         console.warn(
-          `[connexion] échec compte=${user ? user.id : "inconnu"} ip=${clientKey(c, trustProxy)} échecs=${counted.failures}/${maxAccount}${counted.locked ? " -> compte bloqué" : ""}`,
+          `[connexion] échec compte=${user ? user.id : "inconnu"} ip=${ip} échecs=${counted.account.failures}/${counted.maxAccount}${counted.account.locked ? " -> compte bloqué" : ""} échecs ip=${counted.ip.failures}/${counted.maxIp}${counted.ip.locked ? " -> ip bloquée" : ""}`,
         );
         throw invalidCredentials();
       }

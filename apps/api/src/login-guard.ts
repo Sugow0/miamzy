@@ -3,6 +3,8 @@ import { ApiError } from "./errors";
 export type LoginGuardConfig = {
   /** Échecs permis sur un même compte avant blocage. */
   maxFailuresPerAccount: number;
+  /** Échecs permis depuis une même adresse IP, tous comptes confondus (D28). */
+  maxFailuresPerIp: number;
   /** Fenêtre de comptage : un échec plus vieux que cela est oublié. */
   windowMs: number;
   /** Durée du blocage une fois le seuil atteint. */
@@ -15,6 +17,7 @@ export type LoginGuardConfig = {
 
 export const LOGIN_GUARD_DEFAULTS: LoginGuardConfig = {
   maxFailuresPerAccount: 5,
+  maxFailuresPerIp: 20,
   windowMs: 15 * 60 * 1000,
   lockMs: 15 * 60 * 1000,
 };
@@ -90,16 +93,33 @@ export function createLoginGuard(partial: Partial<LoginGuardConfig> = {}) {
     maxKeys,
     now,
   });
+  const ips = createFailureCounter({
+    max: config.maxFailuresPerIp,
+    windowMs: config.windowMs,
+    lockMs: config.lockMs,
+    maxKeys,
+    now,
+  });
 
   return {
-    /** 429 si le compte est bloqué. À appeler AVANT de vérifier le mot de passe. */
-    assertAllowed(account: string) {
-      const seconds = accounts.lockedFor(account);
+    /** 429 si le compte OU l'adresse IP est bloqué. À appeler AVANT de vérifier le mot de passe. */
+    assertAllowed(account: string, ip: string) {
+      const seconds = Math.max(accounts.lockedFor(account), ips.lockedFor(ip));
       if (seconds > 0) throw loginLocked(seconds);
     },
-    failure(account: string) {
-      return { account: accounts.fail(account), maxAccount: accounts.max };
+    failure(account: string, ip: string) {
+      return {
+        account: accounts.fail(account),
+        ip: ips.fail(ip),
+        maxAccount: accounts.max,
+        maxIp: ips.max,
+      };
     },
+    /**
+     * Seul le compteur du compte repart à zéro. Celui de l'IP, non : sinon un
+     * attaquant intercalerait une connexion à son propre compte toutes les
+     * 19 tentatives pour ne jamais être bloqué.
+     */
     success(account: string) {
       accounts.reset(account);
     },

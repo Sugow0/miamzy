@@ -747,3 +747,31 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 - Compteurs en mémoire du processus, comme le limiteur (D10) : un redémarrage les remet à zéro, et plusieurs serveurs ont chacun les leurs. En production : Redis, ou une table.
 - La mémoire est bornée à 100 000 comptes suivis : au-delà, les plus anciens sont oubliés. Un attaquant qui essaie 100 000 e-mails différents peut faire oublier le compteur d'un compte. La limite par IP (D28) rend cela coûteux.
 - L'adresse IP est une donnée personnelle (RGPD) : le journal de sécurité est un intérêt légitime, mais il faut une durée de conservation (non définie ici).
+
+## D28 – Compter par compte, par IP, ou les deux (bloc 2, étape 6)
+**Question de l'énoncé : comptez-vous les échecs par compte, par adresse IP, ou les deux ?**
+
+**Choix (groupe) :** **les deux**, chacun arrête une attaque que l'autre laisse passer.
+
+| Compteur | Seuil | Attaque arrêtée | Ce qu'il ne voit pas |
+|---|---|---|---|
+| par compte (e-mail tapé) | 5 échecs / 15 min | **force brute** : beaucoup de mots de passe sur **un** compte, même depuis 1 000 IP différentes (réseau de machines infectées) | 4 essais sur chacun de 10 000 comptes |
+| par IP | 20 échecs / 15 min, tous comptes confondus | **pulvérisation** : un mot de passe courant (`motdepasse123`) essayé sur **beaucoup** de comptes, moins de 5 fois chacun | un attaquant qui change d'IP à chaque essai |
+
+- Un appel est refusé si le compte **ou** l'IP est bloqué ; `Retry-After` donne la plus longue des deux attentes.
+- Une connexion réussie remet à zéro le compteur du **compte**, pas celui de l'**IP** : sinon un attaquant intercalerait une connexion à son propre compte toutes les 19 tentatives pour ne jamais être bloqué.
+- L'IP est lue comme pour le limiteur du TP 1 (`clientKey`, D10) : `X-Forwarded-For` seulement si `TRUST_PROXY=true`, sinon l'adresse de la connexion. Un client ne peut donc pas s'inventer une IP neuve à chaque essai en écrivant l'en-tête lui-même.
+- Seuil IP plus haut (20) : plusieurs personnes peuvent partager une IP (wifi d'un campus, d'une entreprise), et chacune a droit à ses fautes de frappe.
+
+**Écarté :**
+- Par compte seulement : laisse passer la pulvérisation, l'attaque la plus courante sur les sites grand public.
+- Par IP seulement : un réseau de machines infectées a des milliers d'IP, et un campus derrière une seule IP serait bloqué pour une personne.
+- Par couple (compte, IP) : l'attaquant change d'IP et repart à zéro sur le même compte.
+
+**Vérifié** (`test/brute-force.test.ts`, 4 tests de plus, 101 au total) : 20 échecs depuis une IP sur 20 comptes différents → le 21e appel est refusé (429, `Retry-After: 900`) **même sur le bon compte avec le bon mot de passe** ; une autre IP n'est pas touchée ; 5 échecs sur un compte depuis 5 IP différentes → le compte est bloqué pour une 6e IP ; se connecter à son propre compte au 19e échec ne remet pas le compteur de l'IP à zéro.
+
+**Sabotage** (sur une copie de sauvegarde) : ignorer le blocage par IP dans `assertAllowed`. Résultat : exactement 2 tests rouges, « le 21e appel est bloqué » et « ne remet pas le compteur de l'IP à zéro ». Les 2 autres tests de la section restent verts, et c'est attendu : l'un vérifie qu'une autre IP **n'est pas** bloquée, l'autre que le blocage par **compte** tient.
+
+**Limites assumées :**
+- Derrière un proxy, `TRUST_PROXY=true` est indispensable : sinon toutes les requêtes ont l'IP du proxy, et 20 fautes de frappe de 20 personnes bloquent tout le monde.
+- Un attaquant qui dispose de milliers d'IP et essaie 4 mots de passe par compte passe sous les deux seuils. Il teste alors 4 mots de passe par compte et par quart d'heure : c'est lent, et c'est pour cela que D15 impose 12 caractères au moins.
