@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Bloc 2 : une image par preuve, rendue depuis captures.txt (déjà commité), comme au TP 1 (D13).
+# Prérequis : macOS (sips) et freeze (brew install charmbracelet/tap/freeze).
+#   bash preuves/bloc2/images.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+command -v freeze >/dev/null || { echo "freeze est introuvable : brew install charmbracelet/tap/freeze" >&2; exit 1; }
+
+# section <fichier> <début de titre>... : chaque bloc « ### titre » jusqu'au bloc suivant.
+section() {
+  local file=$1; shift
+  for title in "$@"; do
+    awk -v t="### $title" 'index($0, t) == 1 { on = 1; print; next } /^### / { on = 0 } on' "$file"
+  done
+}
+
+# render <étape> [<numéro>] : lit le texte sur l'entrée standard, écrit etape-<n>/capture[-<numéro>].png.
+render() {
+  local out="etape-$1/capture${2:+-$2}.png"
+  freeze --language text --window --wrap 110 --output "$out" >/dev/null
+  if [ "$(sips -g pixelWidth "$out" | awk '/pixelWidth/ {print $2}')" -gt 1800 ]; then
+    sips --resampleWidth 1800 "$out" >/dev/null
+  fi
+  echo "$out"
+}
+
+# Étape 1 : « une capture de la table des utilisateurs », avec l'inscription qui la remplit.
+section etape-1/captures.txt "A. " "B. " | render 1 1
+section etape-1/captures.txt "C. " "D. " "E. " | render 1 2

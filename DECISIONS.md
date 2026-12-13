@@ -429,3 +429,5 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 **Limites assumées :**
 - En production, créer le premier admin demanderait un script d'administration (même principe : accès à la machine), pas encore écrit.
 - Les 4 comptes de démo partagent le même mot de passe (hachés séparément) : acceptable pour une démo locale, jamais en production.
+
+**Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
