@@ -10,6 +10,7 @@ import {
 } from "./rate-limit";
 import { ordersRoutes } from "./routes/orders";
 import { paymentsRoutes } from "./routes/payments";
+import { tokensRoutes } from "./routes/tokens";
 import { usersRoutes } from "./routes/users";
 
 const positive = (value: string | undefined, fallback: number) => {
@@ -44,6 +45,7 @@ export function createApp(sql: SQL, options: AppOptions) {
   app.route("/v1/orders", ordersRoutes(sql));
   app.route("/v1/orders", paymentsRoutes(sql));
   app.route("/v1/users", usersRoutes(sql));
+  app.route("/v1/tokens", tokensRoutes(sql, options.auth));
 
   app.notFound((c) =>
     c.json(errorBody("ROUTE_NOT_FOUND", "Cette route n'existe pas."), 404),

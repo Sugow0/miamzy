@@ -459,3 +459,34 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 - Le filet n'empêche pas une route non déclarée de **s'exécuter** (ses effets en base ont lieu) : il empêche seulement sa réponse de sortir. Les deux premiers verrous restent la vraie protection.
 - Un jeton émis reste valable jusqu'à son expiration (15 minutes au plus) : on ne peut pas le révoquer avant (pas de liste de révocation pour les jetons d'accès).
 - Une route inconnue sans jeton répond 404 `ROUTE_NOT_FOUND` : elle révèle qu'une route n'existe pas, sans rien ouvrir.
+
+## D18 – Contenu du jeton et connexion (bloc 2, étape 2)
+**Question de l'énoncé : que met-on dans le jeton, et surtout pas ?**
+
+**Choix :** `POST /v1/tokens` (publique, `publicOperation`) échange `{email, password}` contre `{accessToken, tokenType: "Bearer", expiresIn}` (201). Le jeton contient **exactement** quatre champs :
+
+| Champ | Sens | Pourquoi |
+|---|---|---|
+| `sub` | id du compte (UUIDv7) | Identité de l'appelant, seule source de « qui » dans les routes (D17). |
+| `role` | `client`, `courier` ou `admin` | Décider des droits sans lecture en base à chaque requête. |
+| `iat` | date d'émission | Traçabilité ; vérifiée par `hono/jwt` (pas de jeton daté du futur). |
+| `exp` | date d'expiration | 15 minutes au plus (D19). |
+
+**Surtout pas :** e-mail, téléphone, prénom, hash, mot de passe, ni aucune donnée personnelle ou secrète. Le contenu d'un JWT est du base64, **lisible sans la clé** par quiconque l'intercepte (journaux de proxy, historique du navigateur, capture d'écran). La signature empêche de le **modifier**, pas de le **lire**.
+
+**Mauvais identifiants : même réponse, même temps.**
+- Compte inconnu et mauvais mot de passe : `401 INVALID_CREDENTIALS`, « E-mail ou mot de passe incorrect. », corps identique au caractère près. Corrige le second problème du cas 2 du cours (deux messages différents révèlent quels comptes existent).
+- Même temps de réponse : quand l'e-mail est inconnu, le mot de passe est quand même vérifié contre un hash leurre (Argon2id d'une valeur aléatoire). Sans cela, l'absence des 12 ms d'Argon2 trahirait les comptes inexistants, même avec un message identique.
+- `201` et non `200` : le jeton est une ressource créée (comme une commande), cohérent avec le contrat.
+
+**Écarté :**
+- Mettre l'e-mail ou le prénom dans le jeton « pour éviter une requête » : données personnelles lisibles par tous.
+- Ne mettre que `sub` et relire le rôle en base à chaque requête : changement de rôle immédiat, mais une requête SQL de plus par appel. Le groupe a choisi le rôle dans le jeton ; contrepartie ci-dessous.
+- Distinguer « compte inconnu » (404) et « mauvais mot de passe » (401) : c'est l'énumération du cas 2.
+
+**Vérifié** (`test/tokens.test.ts`, 5 tests) : bons identifiants → 201, `expiresIn` ≤ 900, le jeton ouvre `GET /v1/orders` ; en-tête `alg: HS256`, clés du contenu exactement `exp, iat, role, sub`, `sub` = id en base, `exp - iat` ≤ 900, ni e-mail, ni téléphone, ni mot de passe, ni hash dans le contenu décodé ; mauvais mot de passe et compte inconnu → 401, corps identiques ; compte au hash illisible (seed) → 401 et non 500 ; un compte passé `courier` en base reçoit un jeton `role: courier`.
+
+**Limites assumées :**
+- Le rôle est figé dans le jeton : un compte rétrogradé garde ses anciens droits jusqu'à l'expiration (15 minutes au plus).
+- Les comptes du seed au hash factice échouent sans passer par Argon2 (réponse plus rapide) : leur existence se devine au chronomètre. Ils ne servent qu'au jeu de démonstration.
+- L'égalité des temps n'est pas mesurée statistiquement : elle repose sur le même calcul Argon2id dans les deux cas.
