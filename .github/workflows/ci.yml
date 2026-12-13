@@ -11,10 +11,11 @@ on:
 permissions:
   contents: read
 
-# Un seul run par branche de PR : un push récent annule le run précédent. Sur main,
-# jamais d'annulation : chaque commit fusionné doit avoir son run terminé.
+# Branche de PR : un groupe par branche, un push récent annule le run précédent.
+# Push vers main : un groupe par commit, donc aucun run n'est annulé ni remplacé
+# en file d'attente (GitHub n'en garde qu'un seul en attente par groupe).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -34,8 +35,10 @@ jobs:
           POSTGRES_DB: miamzy
         ports:
           - 5434:5432
+        # Contrôle en TCP : pendant sa première initialisation, l'image lance un
+        # serveur temporaire qui n'écoute que sur le socket Unix.
         options: >-
-          --health-cmd "pg_isready -U miamzy"
+          --health-cmd "pg_isready -h 127.0.0.1 -U miamzy -d miamzy"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
