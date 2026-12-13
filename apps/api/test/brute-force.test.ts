@@ -96,7 +96,7 @@ describe("blocage d'un compte après 5 échecs (bloc 2, étape 6)", () => {
     expect(lines).toHaveLength(5);
     expect(lines[0]).toContain("[connexion] échec");
     expect(lines[0]).toContain("ip=198.51.100.7");
-    expect(lines[4]).toContain("échecs=5/5 -> compte bloqué");
+    expect(lines[4]).toContain("échecs compte=5/5 -> compte bloqué,");
     for (const line of lines) {
       expect(line).not.toContain("secret-tente");
       expect(line).not.toContain(EMAIL);

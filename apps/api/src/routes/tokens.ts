@@ -68,7 +68,7 @@ export function tokensRoutes(
         // utilisateur tape parfois son mot de passe dans le champ e-mail).
         // L'id du compte suffit pour enquêter ; « inconnu » sinon.
         console.warn(
-          `[connexion] échec compte=${user ? user.id : "inconnu"} ip=${ip} échecs=${counted.account.failures}/${counted.maxAccount}${counted.account.locked ? " -> compte bloqué" : ""} échecs ip=${counted.ip.failures}/${counted.maxIp}${counted.ip.locked ? " -> ip bloquée" : ""}`,
+          `[connexion] échec compte=${user ? user.id : "inconnu"} ip=${ip} échecs compte=${counted.account.failures}/${counted.maxAccount}${counted.account.locked ? " -> compte bloqué" : ""}, échecs ip=${counted.ip.failures}/${counted.maxIp}${counted.ip.locked ? " -> ip bloquée" : ""}`,
         );
         throw invalidCredentials();
       }
