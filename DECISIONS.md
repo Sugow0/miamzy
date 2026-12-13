@@ -650,3 +650,41 @@ L'admin **lit** toute commande mais sa liste reste la sienne : la liste de toute
 - Le 404 rend le diagnostic plus difficile pour un client honnête qui se trompe de compte.
 
 **Preuve de l'étape 4** (`preuves/bloc2/etape-4/`, rejouable sur une base fraîchement seedée) : les mêmes requêtes avec `client1` et `client2`, côte à côte : chacun liste ses 25 commandes (1 seul client distinct), lit sa commande et son profil (200) et reçoit 404 pour ceux de l'autre ; `client2` lisant la commande de `client1` reçoit le même corps qu'une commande inexistante ; `client1` paie la commande en attente de `client2` → 404, 0 paiement, toujours `pending` ; témoin : `client2` la paie → 201, `paid`. Livreur : ses livraisons seulement (404 sur une commande qu'il ne livre pas) ; admin : liste vide, mais lit toute commande et tout profil. Limite d'affichage : `printf` aligne en octets, les lettres accentuées décalent la colonne d'un caractère.
+
+## D25 – Où vit le contrôle du rôle (bloc 2, étape 5)
+**Question de l'énoncé : où placez-vous le contrôle pour ne jamais l'oublier sur une nouvelle route ?**
+
+**Choix :** **dans le contrat, appliqué à un seul endroit du code.**
+- Chaque opération privée du contrat déclare ses rôles : `x-roles: [client]`, `x-roles: [admin]`… (extension OpenAPI, contrat 2.1.0).
+- `operation()` (`src/http.ts`), par lequel passe **toute** route privée, lit ces rôles et refuse un autre rôle en **403 `FORBIDDEN`** (« Action réservée au rôle : admin. ») **avant** la lecture des paramètres, du corps et de la base. Le handler ne s'exécute pas sans ce contrôle : on ne peut pas l'oublier dans un handler.
+- **Refus par défaut :** une opération privée sans `x-roles` n'est ouverte à personne. Plutôt que de deviner, l'API **refuse de démarrer** (« getUser ne déclare aucun rôle (x-roles) dans le contrat. »). Une nouvelle route est fermée tant qu'on n'a pas écrit à qui elle s'ouvre.
+
+Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → rôle (403) → paramètres (400) → corps (422) → handler → ressource de l'appelant ou non (404).
+
+**Rôles par opération :**
+
+| Opération | `x-roles` |
+|---|---|
+| `listOrders`, `getOrder`, `getUser` | `client`, `courier`, `admin` |
+| `createOrder`, `payOrder` | `client` |
+| `updateOrderStatus` (`PATCH /v1/orders/{id}`) | `courier` |
+| `adminListOrders` (`GET /v1/admin/orders`) | `admin` |
+| `createUser`, `createToken` | aucun (publiques, `security: []`) |
+
+**Parce que :**
+- Le cas 5 du cours (« le bouton n'apparaît que pour l'admin ») montre une règle placée au mauvais endroit, dans le front. Ici, la règle est dans le contrat (lisible par tous, relue en revue) et appliquée par le serveur.
+- Un contrôle écrit dans chaque handler (`if (auth.role !== "admin")`) s'oublie à la première route copiée-collée. Un contrôle qui fait partie du passage obligé ne s'oublie pas.
+- 403 et non 404 : la route est dans le contrat public, son existence n'est pas un secret (D24).
+
+**Écarté :**
+- Un middleware par préfixe d'URL (`/v1/admin/*` réservé à l'admin) : la règle dépend du nom du chemin, et une route admin rangée ailleurs serait ouverte.
+- Une liste de rôles dans le code, à côté du contrat : deux sources qui peuvent diverger. Le contrat est déjà la source de vérité (D5).
+- Un rôle par défaut (« tous les connectés ») quand `x-roles` manque : c'est l'ouverture par défaut que l'énoncé demande d'éviter.
+
+**Vérifié** (`test/roles.test.ts`, 4 tests) : un livreur et un admin qui créent une commande → 403 avec le message attendu, 0 commande en base ; un admin qui paie la commande d'un client → 403, 0 paiement ; un livreur qui envoie un corps illisible reçoit 403 et non 400 (le rôle passe avant le corps) ; témoin : le client crée sa commande (201).
+
+**Sabotage** (sur une copie de sauvegarde, restaurée ensuite) : retirer `x-roles` de `getUser` dans le contrat. Résultat : 27 tests rouges, **tous** avec l'erreur « getUser ne déclare aucun rôle (x-roles) dans le contrat. » (l'application refuse de se construire) ; les 6 tests restés verts ne construisent pas d'application (tests unitaires du limiteur).
+
+**Limites assumées :**
+- `x-roles` est une extension maison : les outils OpenAPI standards (générateurs de clients, documentation) l'affichent sans la comprendre.
+- Le rôle vient du jeton : un changement de rôle prend effet à l'expiration du jeton (D18).
