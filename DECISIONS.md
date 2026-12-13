@@ -715,3 +715,5 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Limites assumées :**
 - Aucun historique des changements de statut (qui a livré, quand) : il faudrait une table d'événements.
 - Le livreur ne peut pas annuler une livraison marquée par erreur.
+
+**Preuve de l'étape 5** (`preuves/bloc2/etape-5/`, base fraîchement seedée) : `GET /v1/admin/orders` avec l'admin → 200, 100 commandes de 100 clients différents sur la première page (contre 25 commandes d'un seul client pour `client1` sur `GET /v1/orders`) ; avec un client → 403 `FORBIDDEN` ; sans jeton → 401. Sur une commande de `client1` livrée par le livreur de démo : le client → 403 et statut toujours `paid` ; le livreur → 200 et `delivered` en base ; une seconde fois → 409. **Erreur corrigée :** la première capture annonçait « appartenant à client1 » sans que la requête le garantisse (le livreur livre 1 000 commandes de clients variés) ; la requête filtre maintenant le client et le livreur, et la ligne affiche les deux, lus en base.

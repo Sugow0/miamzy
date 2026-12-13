@@ -38,3 +38,6 @@ section etape-3/captures.txt "C. Jeton" "C. réponse" | render 3 3
 # Étape 4 : « deux comptes clients, les mêmes requêtes avec chacun, côte à côte ».
 { sed -n '3,6p' etape-4/captures.txt; echo; section etape-4/captures.txt "A. " "C. "; } | render 4 1
 section etape-4/captures.txt "B. " "D. " | render 4 2
+# Étape 5 : « les trois appels à la route admin (admin, client, sans jeton) », puis le passage à « livrée ».
+section etape-5/captures.txt "A. " "B. " "C. " | render 5 1
+section etape-5/captures.txt "D. " "D1. " "D2. " | render 5 2
