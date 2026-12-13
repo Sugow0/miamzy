@@ -616,3 +616,35 @@ L'admin **lit** toute commande mais sa liste reste la sienne : la liste de toute
 **Limites assumées :**
 - La base ne vérifie pas que `courier_id` désigne bien un compte de rôle `courier` (une contrainte `CHECK` ne peut pas lire une autre table) : c'est le seed, seul à affecter des livreurs, qui le garantit.
 - Aucune route n'affecte un livreur : c'est le seed. Une vraie application aurait un écran de dispatch.
+
+## D24 – La ressource d'un autre : 404, pas 403 (bloc 2, étape 4)
+**Question de l'énoncé : 404 ou 403 quand la commande est à quelqu'un d'autre ? Justifiez.**
+
+**Choix (du groupe) : 404**, avec **exactement le même corps** que pour une ressource qui n'existe pas (`ORDER_NOT_FOUND`, `USER_NOT_FOUND`). Appliqué aux trois accès par identifiant :
+
+| Accès | Condition SQL ajoutée | Sinon |
+|---|---|---|
+| `GET /v1/orders/{id}` | visible selon le rôle (D23) | 404 `ORDER_NOT_FOUND` |
+| `POST /v1/orders/{id}/payments` | `user_id = moi` (seul le client de la commande la paie), dans le `SELECT … FOR UPDATE` | 404 `ORDER_NOT_FOUND`, rien n'est écrit |
+| `GET /v1/users/{id}` | `id = moi`, sauf pour un admin | 404 `USER_NOT_FOUND` |
+
+**Parce que :**
+- Un 403 dit « cette commande existe, mais elle n'est pas à vous ». C'est une information : un attaquant qui essaie des identifiants apprend lesquels existent (combien de commandes, à quel rythme). Le 404 ne lui apprend rien de plus que s'il avait tapé n'importe quoi.
+- Du point de vue de l'appelant, c'est vrai : dans **son** périmètre, cette commande n'existe pas.
+- La condition est **dans la requête** (`WHERE id = $1 AND user_id = $moi`), pas un `if` après lecture : il n'y a qu'un seul chemin pour « introuvable », donc une seule réponse possible, impossible de répondre différemment par mégarde.
+
+**Où le 403 reste juste :** pour une **route** réservée à un rôle (étape 5). Le client sait déjà que la route admin existe (elle est dans le contrat public) ; lui répondre 403 « réservé à l'admin » ne révèle rien.
+
+**Écarté :** 403 sur la ressource d'un autre (plus explicite pour le client honnête, mais révèle l'existence) ; un `if (order.user_id !== moi)` après lecture (deux chemins, deux réponses possibles).
+
+**Vérifié** (`test/ownership.test.ts`, 4 tests) :
+- commande de Bob lue par Léa : 404, corps **identique au caractère près** à celui d'une commande inexistante, sans l'id de Bob ;
+- profil de Bob lu par Léa : 404, corps identique à un compte inexistant ; témoin : son propre profil → 200 ;
+- Léa paie la commande de Bob : 404, **0 paiement** en base, la commande reste `pending` ; témoin : Bob la paie → 201 ;
+- l'admin lit le profil de Bob → 200.
+
+**Sabotage** (fait à la main) : retirer `AND user_id = …` du paiement → 1 test rouge sur 80, exactement « payer la commande d'un autre ». **Erreur commise pendant ce sabotage :** la restauration par `git checkout` a remis le fichier dans l'état du dernier commit et effacé la modification de cette question, pas encore commitée. Repérée tout de suite (`git status`), réappliquée, tests de nouveau verts. Pour la suite, les sabotages se font sur une copie de sauvegarde, comme le fera le script de l'étape 11.
+
+**Limites assumées :**
+- La clé d'idempotence est unique pour **toute** l'API : si Léa réutilise une clé que Bob a déjà employée, elle reçoit `409 IDEMPOTENCY_KEY_REUSED` (« déjà servi pour une autre commande »), ce qui révèle qu'un autre compte l'a utilisée. Sans danger pratique tant que les clés sont aléatoires (UUID), mais à corriger en rendant la clé unique par client.
+- Le 404 rend le diagnostic plus difficile pour un client honnête qui se trompe de compte.

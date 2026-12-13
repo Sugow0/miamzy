@@ -35,7 +35,7 @@ export function paymentsRoutes(sql: SQL) {
     "/:id/payments",
     operation<{ id: string; "idempotency-key": string }>(
       "payOrder",
-      async (c, params) => {
+      async (c, params, auth) => {
         const orderId = params.id;
         const key = params["idempotency-key"];
         const body = await readBody<PayOrderRequest>(c, "payOrder");
@@ -43,8 +43,11 @@ export function paymentsRoutes(sql: SQL) {
         const payment = await sql.begin(async (tx) => {
           // Verrou sur la commande : deux paiements simultanés de la même commande
           // passent l'un après l'autre, jamais en même temps.
+          // Seul son client la paie : la commande d'un autre est introuvable (404, D24).
           const [order] = await tx`
-            SELECT id, total_cents, currency FROM orders WHERE id = ${orderId} FOR UPDATE`;
+            SELECT id, total_cents, currency FROM orders
+            WHERE id = ${orderId} AND user_id = ${auth.userId}
+            FOR UPDATE`;
           if (!order) {
             throw notFound(
               "ORDER_NOT_FOUND",

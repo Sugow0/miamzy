@@ -82,3 +82,59 @@ describe("ce que voient un livreur et un admin (bloc 2, étape 4)", () => {
     expect(list.body.data).toHaveLength(0);
   });
 });
+
+describe("la ressource d'un autre : 404, comme si elle n'existait pas (bloc 2, étape 4)", () => {
+  const UNKNOWN = "01a27151-3ccd-7bd8-aa36-a9f2f99f6683";
+
+  test("la commande d'un autre : même 404, même corps qu'une commande inexistante", async () => {
+    const [bobOrder] =
+      await sql`SELECT id FROM orders WHERE user_id = ${bob.id}`;
+    const other = await call(`/v1/orders/${bobOrder.id}`);
+    const missing = await call(`/v1/orders/${UNKNOWN}`);
+    expect(other.status).toBe(404);
+    expect(other.text).toBe(missing.text);
+    expect(other.text).not.toContain(bob.id);
+  });
+
+  test("le profil d'un autre : même 404, même corps qu'un compte inexistant", async () => {
+    const other = await call(`/v1/users/${bob.id}`);
+    const missing = await call(`/v1/users/${UNKNOWN}`);
+    expect(other.status).toBe(404);
+    expect(other.text).toBe(missing.text);
+    expect(other.text).not.toContain("Bob");
+    // Témoin : son propre profil est bien lisible.
+    expect((await call(`/v1/users/${w.userId}`)).status).toBe(200);
+  });
+
+  test("payer la commande d'un autre : 404, aucun paiement écrit, commande toujours en attente", async () => {
+    const [bobOrder] =
+      await sql`SELECT id FROM orders WHERE user_id = ${bob.id}`;
+    const res = await call(`/v1/orders/${bobOrder.id}/payments`, {
+      json: { method: "card" },
+      headers: { "idempotency-key": "cle-autre-commande-01" },
+    });
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("ORDER_NOT_FOUND");
+    const [{ n }] =
+      await sql`SELECT count(*)::int AS n FROM payments WHERE order_id = ${bobOrder.id}`;
+    expect(n).toBe(0);
+    const [order] =
+      await sql`SELECT status FROM orders WHERE id = ${bobOrder.id}`;
+    expect(order.status).toBe("pending");
+
+    // Témoin : Bob, lui, peut la payer.
+    const own = await call(`/v1/orders/${bobOrder.id}/payments`, {
+      token: bob.token,
+      json: { method: "card" },
+      headers: { "idempotency-key": "cle-autre-commande-02" },
+    });
+    expect(own.status).toBe(201);
+  });
+
+  test("l'admin lit le profil de n'importe qui", async () => {
+    const admin = await makeUser("admin", "Sonia");
+    const res = await call(`/v1/users/${bob.id}`, { token: admin.token });
+    expect(res.status).toBe(200);
+    expect(res.body.firstName).toBe("Bob");
+  });
+});
