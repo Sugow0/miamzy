@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -10,9 +10,13 @@ info:
     - Montants : entier en plus petite unité (`totalCents`) + `currency` ISO 4217.
     - Dates : ISO 8601 en UTC avec `Z`. Le front convertit en `Europe/Paris`.
     - Erreurs : un seul format (`Error`).
-    - Pas d'authentification dans cette version (bloc 2).
+    - Pas encore d'authentification : les comptes existent (1.2.0), le jeton
+      arrive en 2.0.0.
 
     Historique :
+    - 1.2.0 (additif) : inscription `POST /v1/users`. Le compte créé a toujours
+      le rôle `client` ; le corps n'accepte ni rôle ni champ inconnu (422).
+      Nouvelle erreur 409 `EMAIL_TAKEN`.
     - 1.1.0 (additif, aucune rupture, pas de v2) : codes promo. Requête
       `POST /v1/orders` : champ optionnel `promoCode`. Réponse `Order` : champs
       `discountCents` et `promoCode` ajoutés, présents seulement si un code a été
@@ -163,6 +167,56 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/users:
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Créer un compte (inscription)
+      description: |
+        Crée toujours un compte de rôle `client`. Aucun champ ne permet de
+        choisir le rôle : un champ non prévu (dont `role`) est refusé en 422 et
+        aucun compte n'est créé. Les comptes livreur et admin sont créés par le
+        seed, jamais par l'API.
+        Le mot de passe (12 à 128 caractères) est haché avec Argon2id ; il
+        n'apparaît dans aucune réponse.
+        Un e-mail déjà utilisé donne 409 `EMAIL_TAKEN`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: Compte créé. Seul le profil public est renvoyé.
+          headers:
+            Location:
+              description: URL du profil créé.
+              schema:
+                type: string
+                examples: ["/v1/users/0192f3a4-7b1c-7d2e-9f3a-4b5c6d7e8f90"]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: Un compte existe déjà avec cet e-mail.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: EMAIL_TAKEN
+                  message: Un compte existe déjà avec cet e-mail.
+                  details: []
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
         "429":
@@ -400,6 +454,31 @@ components:
           type: string
         createdAt:
           $ref: "#/components/schemas/Timestamp"
+
+    CreateUserRequest:
+      type: object
+      required: [email, password, firstName, phone]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: >-
+            12 caractères au minimum, sans règle de composition (NIST 800-63B).
+            128 au maximum : un mot de passe géant ferait tourner Argon2 longtemps.
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 50
+        phone:
+          type: string
+          pattern: "^\\+[1-9][0-9]{6,14}$"
+          description: Numéro au format international E.164 (ex. `+33611223344`).
 
     ErrorDetail:
       type: object
