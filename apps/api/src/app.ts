@@ -1,7 +1,8 @@
 import type { SQL } from "bun";
 import { Hono } from "hono";
+import { type AuthConfig, authenticate } from "./auth";
 import { ApiError, errorBody } from "./errors";
-import { contractGuard, type Env } from "./http";
+import { contractGuard, type Env, undeclaredRouteGuard } from "./http";
 import {
   createRateLimiter,
   type RateLimitConfig,
@@ -16,9 +17,12 @@ const positive = (value: string | undefined, fallback: number) => {
   return value !== undefined && Number.isFinite(n) && n > 0 ? n : fallback;
 };
 
-export type AppOptions = { rateLimit?: Partial<RateLimitConfig> };
+export type AppOptions = {
+  auth: AuthConfig;
+  rateLimit?: Partial<RateLimitConfig>;
+};
 
-export function createApp(sql: SQL, options: AppOptions = {}) {
+export function createApp(sql: SQL, options: AppOptions) {
   const app = new Hono<Env>();
 
   // Premier maillon : une requête refusée ne va jamais jusqu'à la base.
@@ -31,6 +35,11 @@ export function createApp(sql: SQL, options: AppOptions = {}) {
   app.use(rateLimit(createRateLimiter(limit), limit.trustProxy));
 
   if (process.env.VALIDATE_RESPONSES === "true") app.use(contractGuard);
+
+  // Privé par défaut : le jeton est lu ici, exigé par operation() sur chaque
+  // route privée. Une route sans déclaration ne renvoie jamais de succès.
+  app.use(undeclaredRouteGuard);
+  app.use(authenticate(options.auth));
 
   app.route("/v1/orders", ordersRoutes(sql));
   app.route("/v1/orders", paymentsRoutes(sql));

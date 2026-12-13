@@ -66,7 +66,6 @@ describe("erreurs qui disent la vérité (étape 2) et 404", () => {
 
     const forcedPrice = await call("/v1/orders", {
       json: {
-        userId: w.userId,
         restaurantId: w.restaurantId,
         items: [{ dishId: w.dishA.id, quantity: 1, unitPriceCents: 1 }],
       },

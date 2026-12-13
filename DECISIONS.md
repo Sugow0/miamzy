@@ -431,3 +431,31 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 - Les 4 comptes de démo partagent le même mot de passe (hachés séparément) : acceptable pour une démo locale, jamais en production.
 
 **Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
+
+## D17 – Signature du jeton et routes privées par défaut (bloc 2, étape 2)
+**Question de l'énoncé : quel algorithme de signature, et pourquoi ?**
+
+**Choix :** JWT signé en **HS256** (HMAC-SHA256) avec `hono/jwt`, déjà fourni par Hono (aucune dépendance ajoutée). La clé vient de `JWT_SECRET` (`.env`, non versionné) ; sans elle, l'API refuse de démarrer, il n'y a pas de valeur par défaut. **L'algorithme est fixé côté serveur** (`verify(jeton, clé, "HS256")`) et jamais lu dans l'en-tête du jeton : un jeton qui annonce `alg: none` ou un autre algorithme est refusé (prouvé à l'étape 3).
+
+**Parce que :**
+- Une seule application signe et vérifie : une clé secrète partagée suffit. Un algorithme asymétrique (RS256, EdDSA) sert quand **d'autres** services doivent vérifier sans pouvoir signer ; ce n'est pas le cas ici.
+- HS256 n'est sûr qu'avec une clé longue et aléatoire : 32 octets au moins, contrôlé à l'étape 9.
+- Fixer l'algorithme à la vérification ferme deux attaques connues : le jeton `alg: none` (non signé) et la confusion d'algorithme (un jeton signé avec une clé publique utilisée comme secret HMAC).
+
+**Écarté :** RS256 / EdDSA (une paire de clés à gérer pour rien) ; une bibliothèque JWT de plus (`jose`, `jsonwebtoken`) alors que Hono l'offre déjà ; des sessions en base (une lecture SQL par requête, et l'énoncé demande un jeton).
+
+**Privé par défaut (choix du groupe : `/v1` gardé, toutes les routes privées, les publiques déclarées intentionnellement) :** trois verrous qui doivent tous céder pour qu'une route soit ouverte par erreur.
+1. **Le contrat** (2.0.0) déclare `security: bearerAuth` au niveau global. Une opération n'est publique que si elle écrit `security: []` (aujourd'hui : `createUser`, `createToken`).
+2. **Le code** : `operation()` exige un jeton valide **avant** la validation des paramètres et toute lecture en base (401 sinon). Une route publique s'écrit avec `publicOperation()`, une déclaration volontaire. Au démarrage, chacune vérifie que le contrat dit la même chose : une divergence et l'API refuse de démarrer.
+3. **Le filet** `undeclaredRouteGuard` : une route écrite sans `operation()` ni `publicOperation()` n'a rien déclaré, sa réponse devient une 500 et rien ne sort.
+
+Le jeton est lu une seule fois par le middleware `authenticate` (après le limiteur de débit), qui ne refuse rien lui-même : il range l'appelant vérifié (`auth`) ou l'erreur. C'est `operation()` qui décide.
+
+**L'identité vient du jeton, plus du corps :** `POST /v1/orders` ne reçoit plus `userId` (rupture assumée du contrat 2.0.0, un `userId` envoyé donne 422). C'est la correction du cas 1 du cours à la source : l'identité ne peut plus être choisie par le client.
+
+**Vérifié** (`test/auth.test.ts`) : les 5 routes du TP 1 sans jeton → 401 `UNAUTHENTICATED` et **0 appel à la base** (compteur) ; jeton illisible, schéma `Basic`, `Bearer` vide → 401 ; l'inscription reste publique (201 sans jeton) ; la commande est créée au nom du jeton, un `userId` forgé → 422 et 0 commande pour l'autre compte ; `publicOperation` sur une opération privée et `operation` sur une publique lèvent une erreur au démarrage ; une route oubliée renvoie 500 sans son contenu. Les 44 tests du TP 1 passent toujours, avec le jeton de l'utilisateur de test.
+
+**Limites assumées :**
+- Le filet n'empêche pas une route non déclarée de **s'exécuter** (ses effets en base ont lieu) : il empêche seulement sa réponse de sortir. Les deux premiers verrous restent la vraie protection.
+- Un jeton émis reste valable jusqu'à son expiration (15 minutes au plus) : on ne peut pas le révoquer avant (pas de liste de révocation pour les jetons d'accès).
+- Une route inconnue sans jeton répond 404 `ROUTE_NOT_FOUND` : elle révèle qu'une route n'existe pas, sans rien ouvrir.

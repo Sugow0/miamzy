@@ -1,5 +1,6 @@
 import { SQL } from "bun";
 import { createApp } from "../src/app";
+import { type AuthConfig, type Role, signAccessToken } from "../src/auth";
 import type { RateLimitConfig } from "../src/rate-limit";
 
 export const sql = new SQL(process.env.TEST_DATABASE_URL as string);
@@ -11,7 +12,22 @@ export const SECRETS = {
   hash: "$argon2$secret-hash-value",
 };
 
+/** Clé de signature des tests : propre aux tests, jamais celle du .env. */
+export const TEST_AUTH: AuthConfig = {
+  secret: "cle-de-test-uniquement-0123456789abcdef",
+  ttlSeconds: 900,
+};
+
+export const tokenFor = (userId: string, role: Role = "client") =>
+  signAccessToken({ userId, role }, TEST_AUTH);
+
+// Jeton envoyé par défaut par client() : celui de l'utilisateur de makeWorld().
+// Les tests du TP 1 agissent ainsi en son nom sans rien changer à leurs appels.
+// Remis à zéro par resetDb() : aucun état ne survit d'un test à l'autre.
+let defaultToken: string | null = null;
+
 export async function resetDb() {
+  defaultToken = null;
   await sql`TRUNCATE payments, order_items, orders, dishes, restaurants, users, promo_codes`;
 }
 
@@ -33,6 +49,7 @@ export async function makeWorld(): Promise<World> {
     INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (${restaurant.id}, 'Plat A', 1000) RETURNING id`;
   const [b] = await sql`
     INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (${restaurant.id}, 'Plat B', 450) RETURNING id`;
+  defaultToken = await tokenFor(user.id, "client");
   return {
     userId: user.id,
     restaurantId: restaurant.id,
@@ -47,6 +64,7 @@ export function makeApp(
   db: SQL = sql,
 ) {
   return createApp(db, {
+    auth: TEST_AUTH,
     rateLimit: {
       capacity: 100_000,
       refillPerSec: 100_000,
@@ -62,6 +80,8 @@ type CallInit = {
   raw?: string;
   headers?: Record<string, string>;
   ip?: string;
+  /** Jeton à envoyer. Absent : celui de makeWorld(). `null` : appel anonyme. */
+  token?: string | null;
 };
 
 export function client(app = makeApp()) {
@@ -69,6 +89,8 @@ export function client(app = makeApp()) {
     const headers: Record<string, string> = { ...init.headers };
     if (init.json !== undefined) headers["content-type"] = "application/json";
     if (init.ip) headers["x-forwarded-for"] = init.ip;
+    const token = init.token === undefined ? defaultToken : init.token;
+    if (token) headers.authorization = `Bearer ${token}`;
     const hasBody = init.json !== undefined || init.raw !== undefined;
     const res = await app.request(path, {
       method: init.method ?? (hasBody ? "POST" : "GET"),
@@ -99,7 +121,6 @@ export async function createOrder(
 ) {
   return call("/v1/orders", {
     json: {
-      userId: w.userId,
       restaurantId: w.restaurantId,
       items: options.items ?? [
         { dishId: w.dishA.id, quantity: 2 },

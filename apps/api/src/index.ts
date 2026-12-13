@@ -7,7 +7,14 @@ if (!url) {
   process.exit(1);
 }
 
-const app = createApp(new SQL(url));
+// Aucune valeur par défaut pour la clé de signature : sans elle, on ne démarre pas.
+const secret = process.env.JWT_SECRET;
+if (!secret) {
+  console.error("JWT_SECRET manquant (voir .env.example).");
+  process.exit(1);
+}
+
+const app = createApp(new SQL(url), { auth: { secret, ttlSeconds: 900 } });
 
 export default {
   port: Number(process.env.PORT ?? 3000),
