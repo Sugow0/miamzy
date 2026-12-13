@@ -584,3 +584,35 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 **Vérifié** (`test/ownership.test.ts`) : Léa (2 commandes) et Bob (1) dans le même restaurant : la liste de Léa contient ses 2 commandes et rien d'autre, celle de Bob sa seule commande ; `?userId=<Bob>` envoyé par Léa ne renvoie aucune commande de Bob.
 
 **Limite assumée :** un paramètre de requête inconnu est ignoré en silence, alors qu'un champ inconnu du corps est refusé (422). Asymétrie héritée du TP 1.
+
+## D23 – Ce que voient un livreur et un admin (bloc 2, étape 4)
+**Question de l'énoncé : que voit un livreur ? Un admin ?**
+
+**Choix :** une colonne `orders.courier_id` (nullable, clé étrangère vers `users`, `ON DELETE RESTRICT`, index `(courier_id, id DESC)`) dit qui livre la commande. Le choix de ce qu'on voit est une **condition SQL** selon le rôle du jeton, dans `src/routes/orders.ts` :
+
+| Rôle | Liste `GET /v1/orders` | Une commande `GET /v1/orders/{id}` |
+|---|---|---|
+| `client` | `user_id = moi` | `user_id = moi` |
+| `courier` | `courier_id = moi` | `courier_id = moi` |
+| `admin` | `user_id = moi` (aucune) | toutes |
+
+L'admin **lit** toute commande mais sa liste reste la sienne : la liste de toutes les commandes est une route réservée, distincte (étape 5). Ainsi, une même route ne renvoie jamais « tout » selon un `if` sur le rôle caché au milieu d'une requête de liste.
+
+**Parce que :**
+- Filtrer dans la requête (`WHERE … AND courier_id = $moi`), pas après coup en mémoire : la base ne renvoie pas ce que l'appelant ne doit pas voir, la pagination reste juste (une page de 20 contient 20 commandes visibles), et rien ne peut « fuir » par un oubli de filtre en JavaScript.
+- Une colonne plutôt qu'une table de livraisons (choix du groupe) : une commande a au plus un livreur, et l'étape 5 a seulement besoin de savoir qui peut la marquer livrée.
+- `ON DELETE RESTRICT` écrit explicitement : pour une relation optionnelle, Prisma met `SET NULL` par défaut, ce qui ferait disparaître en silence le livreur d'une commande livrée (piège déjà vu au TP 1 avec les codes promo).
+
+**Seed :** le livreur de démo livre une commande payée sur 5 (1 000 commandes, choix déterministe `n % 5 = 0`). Hasard de l'arithmétique modulo : il livre les 25 commandes de `client1` et aucune de `client2`. C'est pratique pour la preuve (le livreur voit les commandes de l'un, pas de l'autre), mais ce n'est pas une répartition réaliste.
+
+**Écarté :**
+- Table `deliveries` (commande, livreur, dates) : historique des affectations, mais une jointure de plus pour chaque contrôle d'accès, sans besoin dans le TP.
+- `GET /v1/orders` qui renvoie tout pour l'admin : la même route aurait deux comportements selon le rôle, et un bug sur le rôle ouvrirait toutes les commandes à un client.
+
+**Migration :** `20261213214401_order_courier`, additive (colonne nullable, index, clé étrangère). `db:drift` : « No difference detected ».
+
+**Vérifié** (`test/ownership.test.ts`) : le livreur affecté à une commande de Léa la voit seule dans sa liste, la lit (200), et la commande de Bob lui répond 404 ; l'admin lit la commande de Bob (200) et sa liste est vide.
+
+**Limites assumées :**
+- La base ne vérifie pas que `courier_id` désigne bien un compte de rôle `courier` (une contrainte `CHECK` ne peut pas lire une autre table) : c'est le seed, seul à affecter des livreurs, qui le garantit.
+- Aucune route n'affecte un livreur : c'est le seed. Une vraie application aurait un écran de dispatch.

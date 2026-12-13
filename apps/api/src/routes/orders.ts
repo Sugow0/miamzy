@@ -1,6 +1,7 @@
 import type { SQL } from "bun";
 import { Hono } from "hono";
 import type { components } from "../api";
+import type { Auth } from "../auth";
 import { ApiError, notFound } from "../errors";
 import { type Env, operation, readBody } from "../http";
 import { discountFor } from "../pricing";
@@ -91,10 +92,31 @@ async function withItems(sql: SQL, rows: OrderRow[]): Promise<Order[]> {
   return rows.map((r) => toOrder(r, byOrder.get(r.id) ?? []));
 }
 
-export async function fetchOrder(sql: SQL, id: string): Promise<Order | null> {
+/**
+ * Les commandes « à lui » selon le rôle (tableau D14) : un client voit celles
+ * qu'il a passées, un livreur celles qu'il livre. Condition SQL, jamais un
+ * filtrage après coup : la base ne renvoie pas ce que l'appelant ne doit pas voir.
+ */
+function ownOrders(sql: SQL, auth: Auth) {
+  return auth.role === "courier"
+    ? sql`courier_id = ${auth.userId}`
+    : sql`user_id = ${auth.userId}`;
+}
+
+/** Une commande donnée : en plus des siennes, l'admin les voit toutes. */
+function visibleOrder(sql: SQL, auth: Auth) {
+  return auth.role === "admin" ? sql`true` : ownOrders(sql, auth);
+}
+
+export async function fetchOrder(
+  sql: SQL,
+  id: string,
+  auth?: Auth,
+): Promise<Order | null> {
   const rows: OrderRow[] = await sql`
     SELECT id, user_id, restaurant_id, status, total_cents, discount_cents, promo_code, currency, created_at
-    FROM orders WHERE id = ${id}`;
+    FROM orders
+    WHERE id = ${id} ${auth ? sql`AND ${visibleOrder(sql, auth)}` : sql``}`;
   return (await withItems(sql, rows))[0] ?? null;
 }
 
@@ -115,7 +137,7 @@ export function ordersRoutes(sql: SQL) {
           WHERE true
           ${after ? sql`AND id < ${after}` : sql``}
           -- L'identité vient du jeton vérifié, jamais d'un paramètre de la requête.
-          AND user_id = ${auth.userId}
+          AND ${ownOrders(sql, auth)}
           ORDER BY id DESC
           LIMIT ${limit + 1}`;
         const hasMore = rows.length > limit;
@@ -132,8 +154,8 @@ export function ordersRoutes(sql: SQL) {
 
   app.get(
     "/:id",
-    operation<{ id: string }>("getOrder", async (c, { id }) => {
-      const order = await fetchOrder(sql, id);
+    operation<{ id: string }>("getOrder", async (c, { id }, auth) => {
+      const order = await fetchOrder(sql, id, auth);
       if (!order) {
         throw notFound(
           "ORDER_NOT_FOUND",

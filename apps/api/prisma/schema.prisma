@@ -43,7 +43,8 @@ model User {
   role         UserRole @default(client)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  orders Order[]
+  orders     Order[] @relation("OrderCustomer")
+  deliveries Order[] @relation("OrderCourier")
 
   @@map("users")
 }
@@ -82,10 +83,14 @@ model Order {
   totalCents    Int         @map("total_cents")
   discountCents Int         @default(0) @map("discount_cents")
   promoCode     String?     @map("promo_code")
+  // Livreur affecté (bloc 2, étape 4) : nul tant que personne ne livre.
+  courierId     String?     @map("courier_id") @db.Uuid
   currency      String      @default("EUR") @db.Char(3)
   createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  user       User        @relation(fields: [userId], references: [id])
+  user       User        @relation("OrderCustomer", fields: [userId], references: [id])
+  // Restrict explicite : par défaut Prisma mettrait SET NULL sur une relation optionnelle.
+  courier    User?       @relation("OrderCourier", fields: [courierId], references: [id], onDelete: Restrict)
   restaurant Restaurant  @relation(fields: [restaurantId], references: [id])
   promo      PromoCode?  @relation(fields: [promoCode], references: [code], onDelete: Restrict)
   items      OrderItem[]
@@ -94,6 +99,8 @@ model Order {
   // Liste filtrée par utilisateur, curseur sur id (UUIDv7 = ordre chronologique).
   @@index([userId, id(sort: Desc)])
   @@index([restaurantId])
+  // Liste du livreur : ses livraisons, curseur sur id.
+  @@index([courierId, id(sort: Desc)])
   @@map("orders")
 }
 

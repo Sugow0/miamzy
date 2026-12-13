@@ -119,6 +119,13 @@ FROM (
 ) t
 WHERE t.order_id = o.id;
 
+-- Livraisons (bloc 2, étape 4) : le livreur de démo livre une commande payée sur 5
+-- (n multiple de 5, toutes payées puisque n % 10 vaut 0 ou 5). Déterministe.
+UPDATE orders o
+SET courier_id = (SELECT id FROM users WHERE email = 'livreur@miamzy.test')
+FROM seed_orders s
+WHERE s.id = o.id AND s.paid AND s.n % 5 = 0;
+
 -- Paiements des commandes payées -------------------------------------------------
 INSERT INTO payments (order_id, idempotency_key, method, status, amount_cents, currency, created_at)
 SELECT o.id, 'seed-' || o.id, 'card', 'succeeded', o.total_cents, o.currency,

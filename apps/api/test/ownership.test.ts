@@ -5,6 +5,7 @@ import {
   makeUser,
   makeWorld,
   resetDb,
+  sql,
   type World,
 } from "./helpers";
 
@@ -43,5 +44,41 @@ describe("l'identité vient du jeton (bloc 2, étape 4)", () => {
     expect(
       res.body.data.map((o: { userId: string }) => o.userId),
     ).not.toContain(bob.id);
+  });
+});
+
+describe("ce que voient un livreur et un admin (bloc 2, étape 4)", () => {
+  test("le livreur ne voit que les commandes qu'il livre", async () => {
+    const courier = await makeUser("courier", "Karim");
+    const [leaOrder] = await sql`
+      SELECT id FROM orders WHERE user_id = ${w.userId} ORDER BY id LIMIT 1`;
+    const [bobOrder] =
+      await sql`SELECT id FROM orders WHERE user_id = ${bob.id}`;
+    await sql`UPDATE orders SET courier_id = ${courier.id} WHERE id = ${leaOrder.id}`;
+
+    const list = await call("/v1/orders", { token: courier.token });
+    expect(list.body.data.map((o: { id: string }) => o.id)).toEqual([
+      leaOrder.id,
+    ]);
+    expect(
+      (await call(`/v1/orders/${leaOrder.id}`, { token: courier.token }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await call(`/v1/orders/${bobOrder.id}`, { token: courier.token }))
+        .status,
+    ).toBe(404);
+  });
+
+  test("l'admin lit n'importe quelle commande, mais sa liste reste la sienne", async () => {
+    const admin = await makeUser("admin", "Sonia");
+    const [bobOrder] =
+      await sql`SELECT id FROM orders WHERE user_id = ${bob.id}`;
+    const one = await call(`/v1/orders/${bobOrder.id}`, { token: admin.token });
+    expect(one.status).toBe(200);
+    expect(one.body.userId).toBe(bob.id);
+
+    const list = await call("/v1/orders", { token: admin.token });
+    expect(list.body.data).toHaveLength(0);
   });
 });
