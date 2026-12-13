@@ -25,10 +25,14 @@ Les tests vident les tables. `setup.ts` refuse de tourner si la base ne finit pa
 - Ne fais pas `expect(sql\`...\`).rejects` : une requête Bun SQL est un objet paresseux. Enveloppe-la dans une fonction `async` : `expect(maFonction()).rejects`.
 - Le garde-fou `VALIDATE_RESPONSES=true` est actif : chaque réponse est aussi comparée au contrat.
 
+## Intégration continue
+
+`.github/workflows/ci.yml` rejoue `lint`, `typecheck`, la régénération des types OpenAPI et `test` sur chaque pull request et sur chaque push vers `main`, avec une base PostgreSQL jetable. Une CI verte ne remplace pas la lecture de la sortie en local.
+
 ## Prouver qu'un test protège
 
 Quand tu ajoutes une protection, ajoute un sabotage dans `preuves/etape-8/saboter.sh` : retire la protection, un test doit devenir rouge. **Vérifie lequel** : un sabotage qui casse un test sans rapport ne prouve rien (c'est arrivé : voir `DECISIONS.md` D12).
 
 ## Ce que les tests ne couvrent pas
 
-Performance (voir `preuves/etape-3`), intégration continue (absente), couverture (non mesurée). Ne prétends pas le contraire.
+Performance (voir `preuves/etape-3`), couverture (non mesurée). Ne prétends pas le contraire.
