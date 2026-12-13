@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 1.2.0
+  version: 2.0.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -10,10 +10,18 @@ info:
     - Montants : entier en plus petite unité (`totalCents`) + `currency` ISO 4217.
     - Dates : ISO 8601 en UTC avec `Z`. Le front convertit en `Europe/Paris`.
     - Erreurs : un seul format (`Error`).
-    - Pas encore d'authentification : les comptes existent (1.2.0), le jeton
-      arrive en 2.0.0.
+    - Authentification (2.0.0) : jeton JWT dans `Authorization: Bearer <jeton>`.
+      Toute opération est PRIVÉE par défaut (`security` global). Une opération
+      publique le déclare explicitement avec `security: []`.
 
     Historique :
+    - 2.0.0 (rupture assumée, chemins `/v1` conservés, voir DECISIONS.md) :
+      jeton obligatoire sur toutes les routes sauf `POST /v1/users` et
+      `POST /v1/tokens` ; sans jeton, jeton invalide ou expiré : 401.
+      Nouvelle route `POST /v1/tokens` (connexion). `POST /v1/orders` ne reçoit
+      plus `userId` : l'identité vient du jeton (un `userId` envoyé est refusé
+      en 422). Une route ouverte était une faille, pas un comportement à
+      préserver : garder `/v1` ouvert pour les anciennes apps la laisserait.
     - 1.2.0 (additif) : inscription `POST /v1/users`. Le compte créé a toujours
       le rôle `client` ; le corps n'accepte ni rôle ni champ inconnu (422).
       Nouvelle erreur 409 `EMAIL_TAKEN`.
@@ -26,7 +34,12 @@ info:
     - 1.0.0 : version initiale.
 servers:
   - url: http://localhost:3000
+# Privé par défaut : chaque opération exige un jeton, sauf celles qui déclarent
+# `security: []`. Une opération oubliée reste donc fermée.
+security:
+  - bearerAuth: []
 tags:
+  - name: auth
   - name: orders
   - name: payments
   - name: users
@@ -40,8 +53,8 @@ paths:
       description: |
         Retourne une page de commandes. Sans paramètre : les 20 plus récentes.
         `limit` au-dessus de 100 est refusé (400), jamais tronqué silencieusement.
-        Sans authentification, la liste n'est pas restreinte à l'appelant :
-        utiliser `userId` pour filtrer.
+        Jeton obligatoire. La restriction aux commandes de l'appelant arrive
+        avec l'étape 4 du bloc 2 ; d'ici là, `userId` filtre.
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -60,6 +73,8 @@ paths:
                 $ref: "#/components/schemas/OrderPage"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
     post:
@@ -99,6 +114,8 @@ paths:
                 $ref: "#/components/schemas/Order"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -122,6 +139,8 @@ paths:
                 $ref: "#/components/schemas/Order"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -163,10 +182,56 @@ paths:
                 $ref: "#/components/schemas/Payment"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/tokens:
+    post:
+      tags: [auth]
+      operationId: createToken
+      summary: Se connecter (obtenir un jeton)
+      security: []
+      description: |
+        Échange un e-mail et un mot de passe contre un jeton signé (HS256),
+        valable 15 minutes au plus. Le jeton ne contient que `sub` (id du
+        compte), `role`, `iat` et `exp` : aucune donnée personnelle.
+        Mauvais identifiants : 401 `INVALID_CREDENTIALS`, même corps que le
+        compte existe ou non. À l'expiration : 401 `TOKEN_EXPIRED`, on se
+        reconnecte (pas de jeton de rafraîchissement).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenRequest"
+      responses:
+        "201":
+          description: Jeton émis.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: E-mail ou mot de passe incorrect (même réponse dans les deux cas).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: E-mail ou mot de passe incorrect.
+                  details: []
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
         "429":
@@ -177,6 +242,7 @@ paths:
       tags: [users]
       operationId: createUser
       summary: Créer un compte (inscription)
+      security: []
       description: |
         Crée toujours un compte de rôle `client`. Aucun champ ne permet de
         choisir le rôle : un champ non prévu (dont `role`) est refusé en 422 et
@@ -241,12 +307,23 @@ paths:
                 $ref: "#/components/schemas/User"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Jeton obtenu par `POST /v1/tokens`. HS256, 15 minutes au plus.
+        Contenu : `sub`, `role` (`client`, `courier`, `admin`), `iat`, `exp`.
+
   parameters:
     IdPath:
       name: id
@@ -376,13 +453,13 @@ components:
 
     CreateOrderRequest:
       type: object
-      required: [restaurantId, userId, items]
+      required: [restaurantId, items]
       additionalProperties: false
+      description: >-
+        Le client de la commande est celui du jeton (2.0.0) : aucun champ
+        `userId`, un `userId` envoyé est refusé en 422.
       properties:
         restaurantId:
-          type: string
-          format: uuid
-        userId:
           type: string
           format: uuid
         promoCode:
@@ -454,6 +531,37 @@ components:
           type: string
         createdAt:
           $ref: "#/components/schemas/Timestamp"
+
+    CreateTokenRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    Token:
+      type: object
+      required: [accessToken, tokenType, expiresIn]
+      additionalProperties: false
+      properties:
+        accessToken:
+          type: string
+          description: "JWT à envoyer dans `Authorization: Bearer <jeton>`."
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          minimum: 1
+          maximum: 900
+          description: Durée de validité restante, en secondes (900 au plus).
 
     CreateUserRequest:
       type: object
@@ -530,6 +638,20 @@ components:
               details:
                 - field: limit
                   issue: maximum 100
+    Unauthorized:
+      description: >-
+        Jeton absent, invalide (signature fausse, modifié, mal formé) ou expiré.
+        `TOKEN_EXPIRED` dit au client de se reconnecter ; tous les autres cas
+        donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: UNAUTHENTICATED
+              message: "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization."
+              details: []
     NotFound:
       description: Ressource inconnue (commande, restaurant, plat ou utilisateur).
       content:
