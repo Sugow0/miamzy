@@ -31,3 +31,7 @@ section etape-1/captures.txt "C. " "D. " "E. " | render 1 2
 section etape-2/captures.txt "A. " "B. " | render 2 1
 section etape-2/captures.txt "E. " "F. " | render 2 2
 section etape-2/captures.txt "G. " "C. " "D. " | render 2 3
+# Étape 3 : « les trois requêtes et leurs réponses ».
+section etape-3/captures.txt "Point de départ" "A. Rôle" "A. réponse" | render 3 1
+section etape-3/captures.txt "B. Jeton" "B. réponse" | render 3 2
+section etape-3/captures.txt "C. Jeton" "C. réponse" | render 3 3

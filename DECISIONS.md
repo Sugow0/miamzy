@@ -557,3 +557,7 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 **Erreur commise et corrigée :** la première version du sabotage importait `decodeHeader`, que `hono/jwt` n'exporte pas. Tous les fichiers de test ont planté au chargement (« 0 pass, 12 fail ») : un faux résultat qui aurait pu passer pour une preuve. Seule la lecture de l'erreur l'a montré (même piège qu'en D12).
 
 **Limite assumée :** la protection contre `none` dépend en partie de `hono/jwt` (version épinglée 4.13.19). Une mise à jour de la bibliothèque doit être suivie des tests de ce fichier.
+
+**Preuve de l'étape 3** (`preuves/bloc2/etape-3/`, rejouable) : à partir du vrai jeton de `client1` (témoin : 200), trois jetons forgés contre l'API qui tourne : rôle réécrit en `admin` avec la signature d'origine → 401 ; `alg: none` sans signature → 401 ; même contenu signé avec une autre clé → 401. Les jetons affichés sont ceux d'un compte de démo local et expirent 15 minutes après la capture.
+
+**Erreur de la première capture :** le contenu forgé finissait par un saut de ligne ajouté par `jq` avant l'encodage base64. Le refus restait juste (la signature ne correspond pas dans tous les cas), mais le jeton montré n'était pas celui qu'un attaquant fabriquerait. Corrigé (`jq -j`), capture rejouée.
