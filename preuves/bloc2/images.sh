@@ -35,3 +35,6 @@ section etape-2/captures.txt "G. " "C. " "D. " | render 2 3
 section etape-3/captures.txt "Point de départ" "A. Rôle" "A. réponse" | render 3 1
 section etape-3/captures.txt "B. Jeton" "B. réponse" | render 3 2
 section etape-3/captures.txt "C. Jeton" "C. réponse" | render 3 3
+# Étape 4 : « deux comptes clients, les mêmes requêtes avec chacun, côte à côte ».
+{ sed -n '3,6p' etape-4/captures.txt; echo; section etape-4/captures.txt "A. " "C. "; } | render 4 1
+section etape-4/captures.txt "B. " "D. " | render 4 2
