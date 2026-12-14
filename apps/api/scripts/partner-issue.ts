@@ -24,7 +24,9 @@ if (!name || !restaurantId) {
   fail('usage : bun run partner:issue "<nom>" <restaurantId>', 2);
 }
 // Mêmes bornes que la contrainte de la table : une erreur lisible plutôt qu'un refus SQL.
-if (name.trim().length === 0 || name.trim().length > 100) {
+// Longueur comptée en caractères (comme `char_length`), pas en unités UTF-16.
+const length = [...name.trim()].length;
+if (length === 0 || length > 100) {
   fail("Le nom doit faire de 1 à 100 caractères visibles.", 2);
 }
 if (!UUID.test(restaurantId)) {
