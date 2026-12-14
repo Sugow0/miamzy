@@ -967,3 +967,16 @@ unset NEW_DB_PASSWORD OLD_DB_PASSWORD
 - Dans le conteneur, la connexion locale se passe de mot de passe : qui accède à Docker sur le poste est administrateur de la base, quel que soit `DB_PASSWORD`.
 - En production, les secrets viendraient de la plateforme d'hébergement (variables d'environnement, gestionnaire de secrets), pas d'un fichier `.env`. Non traité : il n'y a pas de production.
 - Chaque poste a son propre `DEMO_PASSWORD` : une démonstration sur un autre poste se fait avec le `.env` de ce poste.
+
+**Preuve de l'étape 9** (`preuves/bloc2/etape-9/`, rejouable sans API ni base : `bash preuves/bloc2/etape-9/capturer.sh > preuves/bloc2/etape-9/captures.txt`). Le script fouille les 413 versions de fichiers et tous les messages des 178 commits de toutes les branches et étiquettes au moment de la capture (`git rev-list --all`), plus chaque ligne ajoutée (`git log --all -p`, fusions comprises). Les valeurs de `.env` passent à `grep` par un fichier temporaire supprimé à la fin, jamais en argument, et ne sont jamais affichées.
+- `.env` : ignoré (`.gitignore:2`), 0 fichier suivi, 0 commit ; `.env.example` n'a aucune valeur pour les secrets ni de mot de passe dans les URL.
+- `JWT_SECRET` : 64 caractères hexadécimaux.
+- Secrets actuels de `.env` : `JWT_SECRET` **0** version de fichier, 0 message, 0 fichier suivi ; `DEMO_PASSWORD` **0**, 0, 0 ; `DB_PASSWORD` **trouvé dans 9 versions** : sur le poste de la capture, c'est encore `miamzy_dev`, la rotation n'était pas faite. **À rejouer après la rotation** : attendu 0 partout.
+- Témoins : `ci_only_not_a_secret` est trouvé (9 versions) ; l'ancien défaut `${DB_PASSWORD:-miamzy_dev}` est trouvé dans 3 anciennes versions et 0 fois dans `docker-compose.yml` aujourd'hui : la recherche lit bien l'historique, pas seulement l'état actuel.
+- Motifs génériques (clé de secret suivie d'une valeur, défaut `${VAR:-…}`, littéral `secret`/`password`, clé privée, URL avec mot de passe, jetons GitHub, AWS, OpenAI, Slack, JWT) : 26 lignes distinctes, **toutes expliquées** (ancien `miamzy_dev`, base de la CI, clé des tests, jetons expirés des captures, comptes jetables des tests et des preuves), 0 non expliquée, 0 masquée ; témoin : 8 lignes fabriquées, 8 détectées.
+- `miamzy_dev` : trouvé, comme attendu, dans 9 versions écrites par des commits de `README.md`, `.env.example` et `docker-compose.yml` ; aujourd'hui seulement dans ce journal et dans le script de preuve, qui l'expliquent ou le cherchent ; 0 dans `docker-compose.yml`.
+
+**Limites de la preuve :**
+- Elle cherche des valeurs exactes et des motifs : un secret encodé (base64) ou coupé en deux lignes lui échapperait.
+- Elle ne voit que l'historique de ce clone : les références que GitHub garde sans qu'on les récupère (`refs/pull/*`), les forks et les objets jamais poussés n'y sont pas. Le nombre de commits varie avec les branches en cours.
+- Les sorties de l'étape 9 elles-mêmes sont exclues des motifs génériques (elles recopient les lignes trouvées) ; la recherche des valeurs exactes, elle, les couvre.
