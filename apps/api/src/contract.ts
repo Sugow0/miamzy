@@ -22,6 +22,7 @@ type ResponseObject = {
 };
 type Operation = {
   operationId: string;
+  security?: unknown[];
   parameters?: (Parameter | Ref)[];
   requestBody?: { content: { "application/json": { schema: JsonSchema } } };
   responses: Record<string, ResponseObject | Ref>;
@@ -78,6 +79,7 @@ const paramsAjv = makeAjv({ coerce: true });
 const strictAjv = makeAjv({ coerce: false });
 
 type OperationInfo = {
+  isPublic: boolean;
   paramValidator: ValidateFunction;
   aliases: Map<string, string>;
   paramSpecs: Parameter[];
@@ -103,6 +105,9 @@ for (const methods of Object.values(spec.paths)) {
       responses.set(Number(status), schema ? absolute(schema) : undefined);
     }
     operations.set(op.operationId, {
+      // Le contrat est privé par défaut (`security` global) : une opération n'est
+      // publique que si elle déclare explicitement `security: []`.
+      isPublic: Array.isArray(op.security) && op.security.length === 0,
       paramSpecs,
       aliases,
       paramValidator: paramsAjv.compile({
@@ -127,6 +132,10 @@ function operationInfo(operationId: string): OperationInfo {
   if (!info) throw new Error(`operationId inconnu du contrat : ${operationId}`);
   return info;
 }
+
+/** Vrai si le contrat déclare l'opération publique (`security: []`). */
+export const isPublicOperation = (operationId: string) =>
+  operationInfo(operationId).isPublic;
 
 function toDetails(
   errors: ErrorObject[],

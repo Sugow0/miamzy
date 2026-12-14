@@ -145,10 +145,12 @@ export function ordersRoutes(sql: SQL) {
 
   app.post(
     "/",
-    operation("createOrder", async (c) => {
+    operation("createOrder", async (c, _params, auth) => {
       const body = await readBody<CreateOrderRequest>(c, "createOrder");
+      // Le client de la commande est celui du jeton vérifié, jamais le corps.
+      const userId = auth.userId;
 
-      const [user] = await sql`SELECT id FROM users WHERE id = ${body.userId}`;
+      const [user] = await sql`SELECT id FROM users WHERE id = ${userId}`;
       if (!user)
         throw notFound(
           "USER_NOT_FOUND",
@@ -251,7 +253,7 @@ export function ordersRoutes(sql: SQL) {
       const orderId = await sql.begin(async (tx) => {
         const [created] = await tx`
           INSERT INTO orders (user_id, restaurant_id, total_cents, discount_cents, promo_code, currency)
-          VALUES (${body.userId}, ${body.restaurantId}, ${totalCents}, ${discountCents}, ${promoCode}, ${currency})
+          VALUES (${userId}, ${body.restaurantId}, ${totalCents}, ${discountCents}, ${promoCode}, ${currency})
           RETURNING id`;
         const rows = lines.map((l) => ({
           order_id: created.id,

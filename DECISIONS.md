@@ -437,3 +437,93 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 - Constaté, non réécrit (historique poussé) : la migration `user_roles` a été commitée sous `feat(db)` avec le schéma, au lieu d'un commit `chore(db)` séparé.
 
 **Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé (contrôle de bon sens seulement : il vaut 0 pour tout hash, la preuve que c'est de l'Argon2id est le préfixe `$argon2id$` affiché, et les tests vérifient le mot de passe contre le hash) ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
+
+## D17 – Signature du jeton et routes privées par défaut (bloc 2, étape 2)
+**Question de l'énoncé : quel algorithme de signature, et pourquoi ?**
+
+**Choix :** JWT signé en **HS256** (HMAC-SHA256) avec `hono/jwt`, déjà fourni par Hono (aucune dépendance ajoutée). La clé vient de `JWT_SECRET` (`.env`, non versionné) ; sans elle, l'API refuse de démarrer, il n'y a pas de valeur par défaut. **L'algorithme est fixé côté serveur** (`verify(jeton, clé, "HS256")`) et jamais lu dans l'en-tête du jeton : un jeton qui annonce `alg: none` ou un autre algorithme est refusé (prouvé à l'étape 3).
+
+**Parce que :**
+- Une seule application signe et vérifie : une clé secrète partagée suffit. Un algorithme asymétrique (RS256, EdDSA) sert quand **d'autres** services doivent vérifier sans pouvoir signer ; ce n'est pas le cas ici.
+- HS256 n'est sûr qu'avec une clé longue et aléatoire : 32 octets au moins, contrôlé à l'étape 9.
+- Fixer l'algorithme à la vérification ferme deux attaques connues : le jeton `alg: none` (non signé) et la confusion d'algorithme (un jeton signé avec une clé publique utilisée comme secret HMAC).
+
+**Écarté :** RS256 / EdDSA (une paire de clés à gérer pour rien) ; une bibliothèque JWT de plus (`jose`, `jsonwebtoken`) alors que Hono l'offre déjà ; des sessions en base (une lecture SQL par requête, et l'énoncé demande un jeton).
+
+**Privé par défaut (choix du groupe : `/v1` gardé, toutes les routes privées, les publiques déclarées intentionnellement) :** trois verrous qui doivent tous céder pour qu'une route soit ouverte par erreur.
+1. **Le contrat** (2.0.0) déclare `security: bearerAuth` au niveau global. Une opération n'est publique que si elle écrit `security: []` (aujourd'hui : `createUser`, `createToken`).
+2. **Le code** : `operation()` exige un jeton valide **avant** la validation des paramètres et toute lecture en base (401 sinon). Une route publique s'écrit avec `publicOperation()`, une déclaration volontaire. Au démarrage, chacune vérifie que le contrat dit la même chose : une divergence et l'API refuse de démarrer.
+3. **Le filet** `undeclaredRouteGuard` : une route écrite sans `operation()` ni `publicOperation()` n'a rien déclaré, sa réponse devient une 500 et rien ne sort.
+
+Le jeton est lu une seule fois par le middleware `authenticate` (après le limiteur de débit), qui ne refuse rien lui-même : il range l'appelant vérifié (`auth`) ou l'erreur. C'est `operation()` qui décide.
+
+**L'identité vient du jeton, plus du corps :** `POST /v1/orders` ne reçoit plus `userId` (rupture assumée du contrat 2.0.0, un `userId` envoyé donne 422). C'est la correction du cas 1 du cours à la source : l'identité ne peut plus être choisie par le client.
+
+**Vérifié** (`test/auth.test.ts`) : les 5 routes du TP 1 sans jeton → 401 `UNAUTHENTICATED` et **0 appel à la base** (compteur) ; jeton illisible, schéma `Basic`, `Bearer` vide → 401 ; l'inscription reste publique (201 sans jeton) ; la commande est créée au nom du jeton, un `userId` forgé → 422 et 0 commande pour l'autre compte ; `publicOperation` sur une opération privée et `operation` sur une publique lèvent une erreur au démarrage ; une route oubliée renvoie 500 sans son contenu. Les 44 tests du TP 1 passent toujours, avec le jeton de l'utilisateur de test.
+
+**Limites assumées :**
+- Le filet n'empêche pas une route non déclarée de **s'exécuter** (ses effets en base ont lieu) : il empêche seulement sa réponse de sortir. Les deux premiers verrous restent la vraie protection.
+- Un jeton émis reste valable jusqu'à son expiration (15 minutes au plus) : on ne peut pas le révoquer avant (pas de liste de révocation pour les jetons d'accès).
+- Une route inconnue sans jeton répond 404 `ROUTE_NOT_FOUND` : elle révèle qu'une route n'existe pas, sans rien ouvrir.
+
+## D18 – Contenu du jeton et connexion (bloc 2, étape 2)
+**Question de l'énoncé : que met-on dans le jeton, et surtout pas ?**
+
+**Choix :** `POST /v1/tokens` (publique, `publicOperation`) échange `{email, password}` contre `{accessToken, tokenType: "Bearer", expiresIn}` (201). Le jeton contient **exactement** quatre champs :
+
+| Champ | Sens | Pourquoi |
+|---|---|---|
+| `sub` | id du compte (UUIDv7) | Identité de l'appelant, seule source de « qui » dans les routes (D17). |
+| `role` | `client`, `courier` ou `admin` | Décider des droits sans lecture en base à chaque requête. |
+| `iat` | date d'émission | Traçabilité ; vérifiée par `hono/jwt` (pas de jeton daté du futur). |
+| `exp` | date d'expiration | 15 minutes au plus (D19). |
+
+**Surtout pas :** e-mail, téléphone, prénom, hash, mot de passe, ni aucune donnée personnelle ou secrète. Le contenu d'un JWT est du base64, **lisible sans la clé** par quiconque l'intercepte (journaux de proxy, historique du navigateur, capture d'écran). La signature empêche de le **modifier**, pas de le **lire**.
+
+**Mauvais identifiants : même réponse, même temps.**
+- Compte inconnu et mauvais mot de passe : `401 INVALID_CREDENTIALS`, « E-mail ou mot de passe incorrect. », corps identique au caractère près. Corrige le second problème du cas 2 du cours (deux messages différents révèlent quels comptes existent).
+- Même temps de réponse : quand l'e-mail est inconnu, le mot de passe est quand même vérifié contre un hash leurre (Argon2id d'une valeur aléatoire). Sans cela, l'absence des 12 ms d'Argon2 trahirait les comptes inexistants, même avec un message identique.
+- `201` et non `200` : le jeton est une ressource créée (comme une commande), cohérent avec le contrat.
+
+**Écarté :**
+- Mettre l'e-mail ou le prénom dans le jeton « pour éviter une requête » : données personnelles lisibles par tous.
+- Ne mettre que `sub` et relire le rôle en base à chaque requête : changement de rôle immédiat, mais une requête SQL de plus par appel. Le groupe a choisi le rôle dans le jeton ; contrepartie ci-dessous.
+- Distinguer « compte inconnu » (404) et « mauvais mot de passe » (401) : c'est l'énumération du cas 2.
+
+**Vérifié** (`test/tokens.test.ts`, 5 tests) : bons identifiants → 201, `expiresIn` ≤ 900, le jeton ouvre `GET /v1/orders` ; en-tête `alg: HS256`, clés du contenu exactement `exp, iat, role, sub`, `sub` = id en base, `exp - iat` ≤ 900, ni e-mail, ni téléphone, ni mot de passe, ni hash dans le contenu décodé ; mauvais mot de passe et compte inconnu → 401, corps identiques ; compte au hash illisible (seed) → 401 et non 500 ; un compte passé `courier` en base reçoit un jeton `role: courier`.
+
+**Limites assumées :**
+- Le rôle est figé dans le jeton : un compte rétrogradé garde ses anciens droits jusqu'à l'expiration (15 minutes au plus).
+- Les comptes du seed au hash factice échouent sans passer par Argon2 (réponse plus rapide) : leur existence se devine au chronomètre. Ils ne servent qu'au jeu de démonstration.
+- L'égalité des temps n'est pas mesurée statistiquement : elle repose sur le même calcul Argon2id dans les deux cas.
+
+## D19 – Durée de vie du jeton et expiration (bloc 2, étape 2)
+**Question de l'énoncé : quelle durée de vie, et que se passe-t-il quand il expire ?**
+
+**Choix :** **15 minutes** (`JWT_TTL_SECONDS=900`). La durée est configurable pour tester l'expiration sans attendre, mais bornée : une valeur hors de 1 à 900 empêche l'API de démarrer (pas de jeton de 24 h par erreur de configuration). À l'expiration : **401 `TOKEN_EXPIRED`**, « Le jeton a expiré : reconnectez-vous (POST /v1/tokens). » **Pas de jeton de rafraîchissement** (choix du groupe) : le client se reconnecte.
+
+**Parce que :**
+- Un jeton volé (journal, poste partagé, extension de navigateur) ne vaut que jusqu'à son expiration, et on ne peut pas le révoquer avant (D17). 15 minutes bornent la fenêtre de l'attaquant.
+- `TOKEN_EXPIRED` distinct de `UNAUTHENTICATED` : c'est le seul cas qu'on explique au client, parce que la réponse lui dit quoi faire (se reconnecter) et n'aide pas à fabriquer un jeton. Une signature fausse ou un jeton modifié reste `UNAUTHENTICATED`, sans détail.
+- L'expiration est vérifiée par `hono/jwt` (`exp`, en secondes UTC, aucune dépendance à un fuseau horaire).
+
+**Écarté :**
+- **Jeton de rafraîchissement** (jeton long en base, révocable, qui redonne un jeton d'accès) : meilleure expérience (pas de mot de passe toutes les 15 minutes), mais une route, une table et des tests de plus. À ajouter si l'application mobile le demande.
+- Durée longue (24 h, 7 jours) : la fenêtre d'un jeton volé devient une journée ou une semaine.
+- Durée non bornée dans la configuration : un `JWT_TTL_SECONDS=86400` passerait sans bruit.
+
+**Vérifié** (`test/expiry.test.ts`) : un jeton émis il y a 16 minutes → 401 `TOKEN_EXPIRED` avec « reconnectez-vous » ; **témoin** : un jeton émis il y a 14 minutes est accepté (le test n'est pas muet) ; plafond à 900 secondes. La preuve de l'étape attend réellement l'expiration avec `JWT_TTL_SECONDS=2`.
+
+**Revue de code de la PR #15 (corrections avant fusion) :**
+- **Un jeton forgé et expiré recevait `TOKEN_EXPIRED`** (« reconnectez-vous ») au lieu du refus générique : `hono/jwt` contrôle `exp` **avant** la signature. On ne répond « expiré » que si la signature est bonne (`isSigned`, revérification sans contrôle de `exp`) ; sinon `UNAUTHENTICATED`. Testé, sabotage compris : sans ce contrôle, exactement le test « forgé ET expiré » échoue.
+- **Un jeton bien signé sans `exp` valait pour toujours** (`hono` ne contrôle `exp` que s'il est présent) : refusé en 401.
+- **En-tête `Authorization`** lu par `/^Bearer +(\S+)$/i` : plusieurs espaces acceptés (RFC 7235), du texte après le jeton refusé (avant : l'inverse).
+- **Le plafond de 900 secondes est testé** : la lecture de `JWT_TTL_SECONDS` est dans `parseTtlSeconds` (0, 901, 86400, `abc`, vide, 1.5 et -5 refusés).
+- **Les preuves du TP 1 sont figées au contrat 1.x** (choix du groupe) : depuis le jeton obligatoire, leurs scripts reçoivent 401 ou 422. `preuves/README.md` dit comment les rejouer (revenir au dernier commit du TP 1).
+- Reporté à l'étape 9, comme prévu en D17 : refuser une `JWT_SECRET` de moins de 32 caractères.
+
+**Limites assumées :**
+- Le client retape son mot de passe toutes les 15 minutes d'activité : acceptable pour le TP, gênant pour une vraie application.
+- Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.
+
+**Preuve de l'étape 2** (`preuves/bloc2/etape-2/`, API lancée avec `JWT_TTL_SECONDS=2`) : connexion → 201, jeton `HS256` dont le contenu décodé est `{sub, role, iat, exp}` ; mauvais mot de passe et compte inexistant → 401 `INVALID_CREDENTIALS`, corps identiques ; les 5 routes du TP 1 sans jeton → 401 ; un jeton neuf → 200, puis 401 `TOKEN_EXPIRED` 3 secondes plus tard. Les captures de connexion utilisent un compte de preuve au mot de passe jetable : `DEMO_PASSWORD` n'apparaît dans aucune sortie (`preuves/bloc2/lib.sh` le lit sans l'afficher).

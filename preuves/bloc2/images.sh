@@ -27,3 +27,7 @@ render() {
 # Étape 1 : « une capture de la table des utilisateurs », avec l'inscription qui la remplit.
 section etape-1/captures.txt "A. " "B. " | render 1 1
 section etape-1/captures.txt "C. " "D. " "E. " | render 1 2
+# Étape 2 : « une capture de la connexion, une d'un appel sans jeton, une d'un appel avec un jeton expiré ».
+section etape-2/captures.txt "A. " "B. " | render 2 1
+section etape-2/captures.txt "E. " "F. " | render 2 2
+section etape-2/captures.txt "G. " "C. " "D. " | render 2 3

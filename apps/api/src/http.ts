@@ -1,27 +1,85 @@
 import type { Context, MiddlewareHandler } from "hono";
-import { checkResponse, validateBody, validateParameters } from "./contract";
+import { type Auth, unauthenticated } from "./auth";
+import {
+  checkResponse,
+  isPublicOperation,
+  validateBody,
+  validateParameters,
+} from "./contract";
 import { ApiError, errorBody } from "./errors";
 
-export type Env = { Variables: { operationId?: string } };
+export type Env = {
+  Variables: { operationId?: string; auth?: Auth; authError?: ApiError };
+};
+
+function readParams(c: Context<Env>, operationId: string) {
+  c.set("operationId", operationId);
+  return validateParameters(operationId, {
+    path: c.req.param(),
+    query: c.req.query(),
+    header: (name) => c.req.header(name),
+  });
+}
 
 /**
- * Lie un handler à une opération du contrat (operationId) :
- * les paramètres sont validés et convertis AVANT d'entrer dans le handler.
+ * Lie un handler à une opération PRIVÉE du contrat (operationId). Privé par
+ * défaut : sans jeton valide, 401 avant toute validation et toute lecture en base.
+ * Le handler reçoit les paramètres validés et l'appelant (`auth`, jeton vérifié).
  */
 export function operation<P = Record<string, unknown>>(
   operationId: string,
-  handler: (c: Context<Env>, params: P) => Promise<Response>,
+  handler: (c: Context<Env>, params: P, auth: Auth) => Promise<Response>,
 ) {
+  // Vérifié au démarrage : une route que le contrat dit publique doit le déclarer
+  // avec publicOperation(), sinon l'API refuse de démarrer.
+  if (isPublicOperation(operationId)) {
+    throw new Error(
+      `${operationId} est publique dans le contrat : utilisez publicOperation().`,
+    );
+  }
   return async (c: Context<Env>) => {
     c.set("operationId", operationId);
-    const params = validateParameters(operationId, {
-      path: c.req.param(),
-      query: c.req.query(),
-      header: (name) => c.req.header(name),
-    });
-    return handler(c, params as P);
+    const auth = c.get("auth");
+    if (!auth) throw c.get("authError") ?? unauthenticated();
+    return handler(c, readParams(c, operationId) as P, auth);
   };
 }
+
+/**
+ * Déclaration INTENTIONNELLE d'une route publique (aucun jeton exigé). Le contrat
+ * doit aussi la déclarer publique (`security: []`), sinon l'API refuse de démarrer :
+ * une route ne devient jamais publique par oubli, ni d'un seul côté.
+ */
+export function publicOperation<P = Record<string, unknown>>(
+  operationId: string,
+  handler: (c: Context<Env>, params: P) => Promise<Response>,
+) {
+  if (!isPublicOperation(operationId)) {
+    throw new Error(
+      `${operationId} est privée dans le contrat : publicOperation() refusée.`,
+    );
+  }
+  return async (c: Context<Env>) => handler(c, readParams(c, operationId) as P);
+}
+
+/**
+ * Filet du « privé par défaut » : une route écrite sans operation() ni
+ * publicOperation() n'a rien déclaré. Elle ne renvoie jamais de succès.
+ */
+export const undeclaredRouteGuard: MiddlewareHandler<Env> = async (c, next) => {
+  await next();
+  if (c.res.status < 400 && !c.get("operationId")) {
+    console.error(
+      `Route sans déclaration d'accès : ${c.req.method} ${c.req.path}`,
+    );
+    c.res = new Response(
+      JSON.stringify(
+        errorBody("INTERNAL_ERROR", "Erreur interne. Réessayez plus tard."),
+      ),
+      { status: 500, headers: { "content-type": "application/json" } },
+    );
+  }
+};
 
 /** Lit le corps JSON (400 si illisible) puis le valide contre le contrat (422). */
 export async function readBody<T>(

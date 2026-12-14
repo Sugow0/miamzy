@@ -2,7 +2,7 @@ import type { SQL } from "bun";
 import { Hono } from "hono";
 import type { components } from "../api";
 import { ApiError, notFound } from "../errors";
-import { type Env, operation, readBody } from "../http";
+import { type Env, operation, publicOperation, readBody } from "../http";
 import { hashPassword } from "../passwords";
 
 type User = components["schemas"]["User"];
@@ -21,7 +21,8 @@ export function usersRoutes(sql: SQL) {
 
   app.post(
     "/",
-    operation("createUser", async (c) => {
+    // Publique par intention : on s'inscrit avant d'avoir un compte.
+    publicOperation("createUser", async (c) => {
       // Le contrat refuse tout champ non prévu (dont `role`) avant d'arriver ici.
       const body = await readBody<CreateUserRequest>(c, "createUser");
       const passwordHash = await hashPassword(body.password);
