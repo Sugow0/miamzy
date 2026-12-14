@@ -345,8 +345,8 @@ export interface paths {
          * @description Page HTML servie au navigateur du client (2.6.0). L'application
          *     tierce y envoie le client avec son `client_id`, son adresse de retour
          *     (`redirect_uri`, identique au caractère près à celle enregistrée) et un
-         *     `state` qu'elle vérifiera au retour. Application inconnue ou adresse
-         *     de retour différente : page d'erreur 400 SANS redirection (sinon
+         *     `state` qu'elle vérifiera au retour. Application inconnue ou
+         *     désactivée, ou adresse de retour différente : page d'erreur 400 SANS redirection (sinon
          *     n'importe qui pourrait se servir de Miamzy pour rediriger vers un site
          *     piégé). Sinon : la page « <application> souhaite lire vos commandes »,
          *     avec e-mail, mot de passe et deux boutons, Refuser et Autoriser. La
@@ -393,8 +393,16 @@ export interface paths {
          *     `application/x-www-form-urlencoded` et champs en snake_case, comme
          *     dans la RFC 6749 (section 4.1.3), pour qu'une bibliothèque OAuth
          *     ordinaire puisse l'appeler.
-         *     Application inconnue ou secret faux : 400 `INVALID_CLIENT`, le code
-         *     n'est pas consommé. Code inconnu, expiré (60 secondes), déjà utilisé,
+         *     Deux façons de s'authentifier (RFC 6749, section 2.3.1), une seule à
+         *     la fois : l'en-tête `Authorization: Basic base64(client_id:client_secret)`,
+         *     chaque valeur encodée pour une URL (`application/x-www-form-urlencoded`)
+         *     avant le base64, ou les champs `client_id` et `client_secret` du
+         *     formulaire. Les deux à la fois, aucune des deux, un seul des deux
+         *     champs, ou un en-tête Basic illisible : 400 `INVALID_CLIENT`.
+         *     L'en-tête n'est pas un schéma de sécurité du contrat : l'opération
+         *     reste publique (`security: []`) pour le jeton Bearer.
+         *     Application inconnue, désactivée ou secret faux : 400
+         *     `INVALID_CLIENT`, le code n'est pas consommé. Code inconnu, expiré (60 secondes), déjà utilisé,
          *     émis pour une autre application, accord retiré, ou `redirect_uri`
          *     différente : 400 `INVALID_GRANT`. Un code présenté une seconde fois
          *     retire aussi l'accord (RFC 6749, section 4.1.2) : le jeton déjà émis
@@ -577,15 +585,15 @@ export interface components {
             email?: string;
             password?: string;
         };
-        /** @description Échange d'un code (RFC 6749, 4.1.3), noms de champs de la RFC. */
+        /** @description Échange d'un code (RFC 6749, 4.1.3), noms de champs de la RFC. `client_id` et `client_secret` vont ensemble, et seulement si l'application ne s'authentifie pas par `Authorization: Basic`. */
         OAuthTokenRequest: {
             /** @enum {string} */
             grant_type: "authorization_code";
             code: string;
             redirect_uri: components["schemas"]["RedirectUri"];
             /** Format: uuid */
-            client_id: string;
-            client_secret: string;
+            client_id?: string;
+            client_secret?: string;
         };
         /** @description Réponse de la RFC 6749 (5.1), noms de champs de la RFC, plus `user_id` (le client qui a donné son accord, à mettre dans `GET /v1/users/{id}/orders`). */
         OAuthToken: {
@@ -654,7 +662,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé), expiré ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ; `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré, ou (2.6.0) à une application que le client a retiré son accord ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
+        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé), expiré ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ; `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré, ou (2.6.0) à une application que le client a retiré son accord ou qu'elle a été désactivée ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
         Unauthorized: {
             headers: {
                 [name: string]: unknown;
@@ -1323,7 +1331,7 @@ export interface operations {
                     "text/html": components["schemas"]["HtmlPage"];
                 };
             };
-            /** @description Application inconnue ou adresse de retour non enregistrée : page d'erreur, sans redirection. Paramètre absent ou invalide : erreur JSON (`INVALID_PARAMETER`). */
+            /** @description Application inconnue ou désactivée, ou adresse de retour non enregistrée : page d'erreur, sans redirection. Paramètre absent ou invalide : erreur JSON (`INVALID_PARAMETER`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1358,7 +1366,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Application inconnue ou adresse de retour différente : page d'erreur, sans redirection. Formulaire illisible : erreur JSON (`INVALID_FORM`). */
+            /** @description Application inconnue ou désactivée, ou adresse de retour différente : page d'erreur, sans redirection. Formulaire illisible : erreur JSON (`INVALID_FORM`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1423,7 +1431,7 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthToken"];
                 };
             };
-            /** @description `INVALID_CLIENT` (application inconnue ou secret faux), `INVALID_GRANT` (code refusé) ou `INVALID_FORM` (formulaire illisible). */
+            /** @description `INVALID_CLIENT` (application inconnue ou désactivée, secret faux, authentification absente, double ou illisible), `INVALID_GRANT` (code refusé) ou `INVALID_FORM` (formulaire illisible). */
             400: {
                 headers: {
                     [name: string]: unknown;
