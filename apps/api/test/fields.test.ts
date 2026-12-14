@@ -36,14 +36,25 @@ describe("modifier son profil : seuls les champs prévus (bloc 2, étape 7)", ()
     expect(row.phone).toBe("+33699887766");
   });
 
-  test("un seul champ envoyé : l'autre ne change pas", async () => {
+  test("un seul champ envoyé : lui seul change", async () => {
     const before = await userRow(w.userId);
     const res = await call(`/v1/users/${w.userId}`, {
       method: "PATCH",
       json: { firstName: "Léonie" },
     });
     expect(res.status).toBe(200);
-    expect((await userRow(w.userId)).phone).toBe(before.phone);
+    const afterName = await userRow(w.userId);
+    expect(afterName.first_name).toBe("Léonie");
+    expect(afterName.phone).toBe(before.phone);
+
+    const phone = await call(`/v1/users/${w.userId}`, {
+      method: "PATCH",
+      json: { phone: "+33711223344" },
+    });
+    expect(phone.status).toBe(200);
+    const afterPhone = await userRow(w.userId);
+    expect(afterPhone.phone).toBe("+33711223344");
+    expect(afterPhone.first_name).toBe("Léonie");
   });
 
   test('"role": "admin" : 422 sur le champ role, le rôle ne change pas, ni le prénom envoyé avec', async () => {
@@ -78,15 +89,13 @@ describe("modifier son profil : seuls les champs prévus (bloc 2, étape 7)", ()
     expect(await userRow(w.userId)).toEqual(before);
   });
 
-  test("corps vide : 422, au moins un champ à modifier", async () => {
+  test("corps vide : 422, au moins un champ requis", async () => {
     const res = await call(`/v1/users/${w.userId}`, {
       method: "PATCH",
       json: {},
     });
     expect(res.status).toBe(422);
-    expect(res.body.error.details[0].issue).toBe(
-      "au moins un champ à modifier",
-    );
+    expect(res.body.error.details[0].issue).toBe("au moins 1 champ requis");
   });
 
   test("le profil d'un autre : 404, et il n'est pas modifié (admin compris)", async () => {

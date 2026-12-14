@@ -19,7 +19,7 @@ info:
       route nouvelle est fermée tant qu'on n'a pas dit à qui elle s'ouvre.
 
     Historique :
-    - 2.3.0 : nouvelle route `PATCH /v1/users/{id}` (modifier son propre profil :
+    - 2.3.0 (additif, sauf une restriction assumée) : nouvelle route `PATCH /v1/users/{id}` (modifier son propre profil :
       `firstName` et `phone` seulement ; tout autre champ, dont `role`, est
       refusé en 422). Une commande compte au plus 50 lignes (`items`) : seule
       restriction de cette version, voir DECISIONS.md D31.

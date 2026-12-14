@@ -38,7 +38,7 @@ export function issueFor(e: ErrorObject): string {
     case "maximum":
       return `doit être inférieur ou égal à ${p.limit}`;
     case "minProperties":
-      return "au moins un champ à modifier";
+      return `au moins ${p.limit} champ${p.limit > 1 ? "s" : ""} requis`;
     case "minItems":
       return `au moins ${p.limit} élément${p.limit > 1 ? "s" : ""} requis`;
     case "maxItems":
