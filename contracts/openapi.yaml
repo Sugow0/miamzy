@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 2.2.0
+  version: 2.3.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -19,6 +19,10 @@ info:
       route nouvelle est fermée tant qu'on n'a pas dit à qui elle s'ouvre.
 
     Historique :
+    - 2.3.0 (additif, sauf une restriction assumée) : nouvelle route `PATCH /v1/users/{id}` (modifier son propre profil :
+      `firstName` et `phone` seulement ; tout autre champ, dont `role`, est
+      refusé en 422). Une commande compte au plus 50 lignes (`items`) : seule
+      restriction de cette version, voir DECISIONS.md D31.
     - 2.2.0 (additif) : anti force brute sur `POST /v1/tokens`. Après 5 échecs
       sur le même compte (ou 20 depuis la même adresse IP) en 15 minutes, la
       connexion est bloquée 15 minutes : 429 `LOGIN_LOCKED` avec `Retry-After`,
@@ -437,6 +441,45 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+    patch:
+      tags: [users]
+      operationId: updateUser
+      x-roles: [client, courier, admin]
+      summary: Modifier son profil
+      description: |
+        Son propre profil seulement, admin compris : le profil d'un autre donne
+        404 `USER_NOT_FOUND`, comme un compte inexistant. Seuls `firstName` et
+        `phone` se modifient ici ; tout autre champ (`role`, `email`,
+        `password`, `id`…) est refusé en 422 et rien n'est modifié. Au moins un
+        champ est requis.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200":
+          description: Le profil modifié.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -596,6 +639,9 @@ components:
         items:
           type: array
           minItems: 1
+          maxItems: 50
+          description: >-
+            50 lignes au plus (2.3.0), un plat différent par ligne.
           items:
             type: object
             required: [dishId, quantity]
@@ -715,16 +761,36 @@ components:
             12 caractères au minimum, sans règle de composition (NIST 800-63B).
             128 au maximum : un mot de passe géant ferait tourner Argon2 longtemps.
         firstName:
-          type: string
-          minLength: 1
-          maxLength: 50
-          # Au moins un caractère visible, aucun caractère de contrôle : un NUL
-          # (\u0000) passerait la validation puis ferait échouer PostgreSQL en 500.
-          pattern: "^(?=.*\\S)[^\\u0000-\\u001F\\u007F]+$"
+          $ref: "#/components/schemas/FirstName"
         phone:
-          type: string
-          pattern: "^\\+[1-9][0-9]{6,14}$"
-          description: Numéro au format international E.164 (ex. `+33611223344`).
+          $ref: "#/components/schemas/Phone"
+
+    UpdateUserRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: >-
+        Les seuls champs qu'un utilisateur modifie lui-même. Le rôle, l'e-mail,
+        le mot de passe, l'id et la date de création n'y sont pas : envoyés,
+        ils sont refusés en 422.
+      properties:
+        firstName:
+          $ref: "#/components/schemas/FirstName"
+        phone:
+          $ref: "#/components/schemas/Phone"
+
+    FirstName:
+      type: string
+      minLength: 1
+      maxLength: 50
+      # Au moins un caractère visible, aucun caractère de contrôle : un NUL
+      # (\u0000) passerait la validation puis ferait échouer PostgreSQL en 500.
+      pattern: "^(?=.*\\S)[^\\u0000-\\u001F\\u007F]+$"
+
+    Phone:
+      type: string
+      pattern: "^\\+[1-9][0-9]{6,14}$"
+      description: Numéro au format international E.164 (ex. `+33611223344`).
 
     ErrorDetail:
       type: object

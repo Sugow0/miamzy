@@ -1,0 +1,93 @@
+# Bloc 2, étape 7 : champs et valeurs vérifiés
+
+### A. Modifier son profil en envoyant "role": "admin" : 422, le rôle ne change pas
+$ curl -si -X PATCH http://localhost:3100/v1/users/01a271df-6864-7e24-9949-7d7278a3a476 -H content-type: application/json -H Authorization: Bearer <jeton> -d {"firstName":"Pirate","role":"admin"}
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:29:34 GMT
+Content-Length: 158
+
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Le corps de la requête est invalide : voir 'details'.",
+    "details": [
+      {
+        "field": "role",
+        "issue": "champ inconnu"
+      }
+    ]
+  }
+}
+client1 en base : avant « client, prénom Hugo », après « client, prénom Hugo »
+
+### B. Créer une commande avec une quantité négative : 422
+$ curl -si -X POST http://localhost:3100/v1/orders -H content-type: application/json -H Authorization: Bearer <jeton> -d {"restaurantId":"01a271df-6860-7e98-9b96-4e4345841ee4","items":[{"dishId":"01a271df-6862-703c-bd19-3a9ecc2bd998","quantity":-3}]}
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:29:34 GMT
+Content-Length: 192
+
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Le corps de la requête est invalide : voir 'details'.",
+    "details": [
+      {
+        "field": "items.0.quantity",
+        "issue": "doit être supérieur ou égal à 1"
+      }
+    ]
+  }
+}
+commandes en base : 5001 avant, 5001 après
+
+### C. Créer une commande en envoyant son propre prix : 422, le prix n'est jamais lu
+$ curl -si -X POST http://localhost:3100/v1/orders -H content-type: application/json -H Authorization: Bearer <jeton> -d {"restaurantId":"01a271df-6860-7e98-9b96-4e4345841ee4","items":[{"dishId":"01a271df-6862-703c-bd19-3a9ecc2bd998","quantity":2}],"price":0,"totalCents":0}
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:29:34 GMT
+Content-Length: 206
+
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Le corps de la requête est invalide : voir 'details'.",
+    "details": [
+      {
+        "field": "price",
+        "issue": "champ inconnu"
+      },
+      {
+        "field": "totalCents",
+        "issue": "champ inconnu"
+      }
+    ]
+  }
+}
+commandes en base : 5001 avant, 5001 après
+
+### C2. La même commande sans les champs de prix : 201, total calculé par le serveur
+{"status":"pending","totalCents":1480,"items":[{"quantity":2,"unitPriceCents":740}]}
+prix du plat en base : 740 centimes ; attendu : 2 × 740 = 1480 centimes
+
+### D. Un statut de commande qui n'existe pas (le livreur de la commande) : 422
+$ curl -si -X PATCH http://localhost:3100/v1/orders/01a271d6-5bc4-775a-a43c-18676dceac56 -H content-type: application/json -H Authorization: Bearer <jeton> -d {"status":"teleported"}
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:29:35 GMT
+Content-Length: 176
+
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Le corps de la requête est invalide : voir 'details'.",
+    "details": [
+      {
+        "field": "status",
+        "issue": "valeur autorisée : delivered"
+      }
+    ]
+  }
+}
+statut de la commande en base : avant « paid », après « paid »

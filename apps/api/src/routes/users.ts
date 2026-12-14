@@ -7,6 +7,7 @@ import { hashPassword } from "../passwords";
 
 type User = components["schemas"]["User"];
 type CreateUserRequest = components["schemas"]["CreateUserRequest"];
+type UpdateUserRequest = components["schemas"]["UpdateUserRequest"];
 
 type UserRow = { id: string; first_name: string; created_at: Date };
 
@@ -57,6 +58,31 @@ export function usersRoutes(sql: SQL) {
       const [row]: UserRow[] = await sql`
         SELECT id, first_name, created_at FROM users
         WHERE id = ${id} ${auth.role === "admin" ? sql`` : sql`AND id = ${auth.userId}`}`;
+      if (!row) {
+        throw notFound(
+          "USER_NOT_FOUND",
+          "Aucun utilisateur ne porte cet identifiant.",
+        );
+      }
+      return c.json(toUser(row), 200);
+    }),
+  );
+
+  app.patch(
+    "/:id",
+    operation<{ id: string }>("updateUser", async (c, { id }, auth) => {
+      // Liste blanche par le contrat (D30) : seuls firstName et phone arrivent
+      // ici. `role`, `email`, `password`… sont refusés en 422 avant le handler,
+      // et rien dans ce code ne lit un autre champ du corps.
+      const body = await readBody<UpdateUserRequest>(c, "updateUser");
+      // L'id ne sert qu'à viser une ligne : la ligne modifiée est TOUJOURS
+      // celle du jeton. Le profil d'un autre, admin compris, donne 404 (D24).
+      const [row]: UserRow[] = await sql`
+        UPDATE users SET
+          first_name = COALESCE(${body.firstName ?? null}, first_name),
+          phone = COALESCE(${body.phone ?? null}, phone)
+        WHERE id = ${id} AND id = ${auth.userId}
+        RETURNING id, first_name, created_at`;
       if (!row) {
         throw notFound(
           "USER_NOT_FOUND",
