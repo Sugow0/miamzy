@@ -62,6 +62,22 @@ describe("privé par défaut (bloc 2, étape 2)", () => {
     }
   });
 
+  test("en-tête Authorization : plusieurs espaces acceptés, du texte après le jeton refusé", async () => {
+    const [user] = await sql`SELECT id FROM users LIMIT 1`;
+    const token = await tokenFor(user.id, "client");
+    const call = client();
+    const doubleSpace = await call("/v1/orders", {
+      token: null,
+      headers: { authorization: `Bearer  ${token}` },
+    });
+    expect(doubleSpace.status).toBe(200);
+    const trailing = await call("/v1/orders", {
+      token: null,
+      headers: { authorization: `Bearer ${token} autre-chose` },
+    });
+    expect(trailing.status).toBe(401);
+  });
+
   test("avec un jeton valide, les routes répondent comme avant", async () => {
     const res = await client()("/v1/orders");
     expect(res.status).toBe(200);

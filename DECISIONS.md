@@ -514,6 +514,14 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 
 **Vérifié** (`test/expiry.test.ts`) : un jeton émis il y a 16 minutes → 401 `TOKEN_EXPIRED` avec « reconnectez-vous » ; **témoin** : un jeton émis il y a 14 minutes est accepté (le test n'est pas muet) ; plafond à 900 secondes. La preuve de l'étape attend réellement l'expiration avec `JWT_TTL_SECONDS=2`.
 
+**Revue de code de la PR #15 (corrections avant fusion) :**
+- **Un jeton forgé et expiré recevait `TOKEN_EXPIRED`** (« reconnectez-vous ») au lieu du refus générique : `hono/jwt` contrôle `exp` **avant** la signature. On ne répond « expiré » que si la signature est bonne (`isSigned`, revérification sans contrôle de `exp`) ; sinon `UNAUTHENTICATED`. Testé, sabotage compris : sans ce contrôle, exactement le test « forgé ET expiré » échoue.
+- **Un jeton bien signé sans `exp` valait pour toujours** (`hono` ne contrôle `exp` que s'il est présent) : refusé en 401.
+- **En-tête `Authorization`** lu par `/^Bearer +(\S+)$/i` : plusieurs espaces acceptés (RFC 7235), du texte après le jeton refusé (avant : l'inverse).
+- **Le plafond de 900 secondes est testé** : la lecture de `JWT_TTL_SECONDS` est dans `parseTtlSeconds` (0, 901, 86400, `abc`, vide, 1.5 et -5 refusés).
+- **Les preuves du TP 1 sont figées au contrat 1.x** (choix du groupe) : depuis le jeton obligatoire, leurs scripts reçoivent 401 ou 422. `preuves/README.md` dit comment les rejouer (revenir au dernier commit du TP 1).
+- Reporté à l'étape 9, comme prévu en D17 : refuser une `JWT_SECRET` de moins de 32 caractères.
+
 **Limites assumées :**
 - Le client retape son mot de passe toutes les 15 minutes d'activité : acceptable pour le TP, gênant pour une vraie application.
 - Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.
