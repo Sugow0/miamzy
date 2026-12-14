@@ -832,3 +832,34 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Vérifié** (`test/brute-force.test.ts`, 102 tests au total) : avec les réglages de production du limiteur (60 en rafale, 1/s) et la même horloge, 61 essais sur un compte donnent 5 × `401`, puis 55 × `LOGIN_LOCKED`, puis `RATE_LIMITED` au 61e seulement. Sans le blocage du compte, les 60 premiers mots de passe auraient été vérifiés.
 
 **Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.
+
+## D30 – Les champs que le client peut envoyer, route par route (bloc 2, étape 7)
+**Question de l'énoncé : pour chaque route d'écriture, quels champs le client peut-il envoyer ?**
+
+**Choix :** une **liste blanche par route**, écrite dans le contrat : chaque corps de requête est en `additionalProperties: false`. Tout champ hors liste est refusé en **422** `VALIDATION_FAILED`, avec le nom du champ et « champ inconnu », et rien n'est créé ni modifié (choix du groupe : refuser plutôt qu'ignorer en silence).
+
+| Route d'écriture | Champs acceptés | Exemples refusés en 422 |
+|---|---|---|
+| `POST /v1/users` (inscription) | `email`, `password`, `firstName`, `phone` | `role`, `id`, `createdAt` |
+| `PATCH /v1/users/{id}` (nouvelle, 2.3.0) | `firstName`, `phone` (au moins un) | `role`, `email`, `password`, `id`, `createdAt` |
+| `POST /v1/tokens` (connexion) | `email`, `password` | `role`, `expiresIn` |
+| `POST /v1/orders` | `restaurantId`, `items[].dishId`, `items[].quantity`, `promoCode` (optionnel) | `userId`, `price`, `totalCents`, `discountCents`, `status`, `items[].unitPriceCents` |
+| `PATCH /v1/orders/{id}` (livreur) | `status` | `courierId`, `totalCents` |
+| `POST /v1/orders/{id}/payments` | `method` (+ en-tête `Idempotency-Key`) | `amountCents`, `currency`, `status` |
+
+**Modifier son profil :** la route manquait ; l'énoncé la teste avec `"role": "admin"`. `PATCH /v1/users/{id}`, même chemin que la lecture : son propre profil seulement, **admin compris** (un autre id → 404, comme D24). Seuls le prénom et le téléphone : changer d'e-mail ou de mot de passe demande une vérification (lien envoyé, ancien mot de passe), hors du périmètre de l'étape. Une seule instruction SQL, `UPDATE … WHERE id = $id AND id = $moi` : la ligne modifiée est toujours celle du jeton.
+
+**Parce que :**
+- **Deux barrières indépendantes.** Le contrat refuse le champ avant le handler, et le handler ne lit que les champs qu'il attend : pas de `{ ...body }` envoyé à la base (c'est la faille du cas 6, `insert({ ...req.body })`). Un oubli dans l'une ne suffit pas à ouvrir la faille (voir le sabotage A).
+- **Refuser plutôt qu'ignorer :** le client apprend que son champ n'existe pas. Un champ ignoré en silence cache aussi une faute de frappe (`promocode` au lieu de `promoCode` : commande passée sans la remise, sans erreur).
+- Le contrat le disait déjà pour toutes les routes du TP 1 (astuce de l'énoncé) : l'étape ajoute la route manquante et vérifie chaque liste.
+
+**Écarté :**
+- **Ignorer les champs inconnus** (`removeAdditional` d'Ajv) : la commande serait créée au prix du serveur (201), ce qui colle mot pour mot à « le prix envoyé est ignoré », mais les fautes de frappe passeraient sans erreur.
+- **Une liste noire** (`role`, `price`…) : le prochain champ sensible ajouté en base serait ouvert tant qu'on n'y pense pas.
+- **`PATCH /v1/users/me`** : rien à viser chez un autre, mais un chemin différent de la lecture ; le filtre sur le jeton donne la même garantie.
+
+**Vérifié** (`test/fields.test.ts`) : prénom et téléphone modifiés → 200 et la base suit ; un seul champ → l'autre inchangé ; `{"firstName": "Pirate", "role": "admin"}` → 422 sur `role`, rôle **et** prénom inchangés en base ; `email`, `password`, `id`, `createdAt` → 422, ligne inchangée ; `{}` → 422 « au moins un champ à modifier » ; le profil d'un autre, par un client puis par un admin → 404, profil inchangé ; un livreur modifie le sien → 200.
+**Sabotages** (copies de sauvegarde, restaurées) : A, retirer `additionalProperties: false` de `UpdateUserRequest` → exactement les 5 tests « 422 » tombent ; le rôle reste pourtant `client` en base (seconde barrière : le handler ne lit pas `role`). B, retirer `AND id = $moi` de la requête → exactement le test « le profil d'un autre » tombe.
+
+**Limites :** un nouveau champ ajouté au schéma d'une requête est accepté dès qu'il est dans le contrat : la relecture du contrat en PR est le contrôle. Le téléphone n'est pas vérifié (pas de SMS de confirmation).
