@@ -6,7 +6,7 @@ appelant : client1@miamzy.test (jeton masqué)
 $ curl -si -G http://localhost:3101/v1/restaurants --data-urlencode q=piz -H Authorization: Bearer <jeton>
 HTTP/1.1 200 OK
 Content-Type: application/json
-Date: Mon, 14 Dec 2026 10:32:19 GMT
+Date: Mon, 14 Dec 2026 10:36:33 GMT
 Content-Length: 78
 
 {
@@ -22,7 +22,7 @@ Content-Length: 78
 $ curl -si -G http://localhost:3101/v1/restaurants --data-urlencode q=' OR '1'='1 -H Authorization: Bearer <jeton>
 HTTP/1.1 200 OK
 Content-Type: application/json
-Date: Mon, 14 Dec 2026 10:32:19 GMT
+Date: Mon, 14 Dec 2026 10:36:33 GMT
 Content-Length: 11
 
 {

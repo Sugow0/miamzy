@@ -47,11 +47,14 @@ export function findRawSql(file: string, source: string): Finding[] {
     });
 
   const visit = (node: ts.Node) => {
-    // 1. sql.unsafe(...), tx.unsafe(...), etc.
+    // 1. sql.unsafe(...), tx.unsafe(...), sql["unsafe"](...), etc.
     if (
       ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "unsafe"
+      ((ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "unsafe") ||
+        (ts.isElementAccessExpression(node.expression) &&
+          ts.isStringLiteralLike(node.expression.argumentExpression) &&
+          node.expression.argumentExpression.text === "unsafe"))
     ) {
       report(node, "appel à .unsafe()");
     }
@@ -63,10 +66,11 @@ export function findRawSql(file: string, source: string): Finding[] {
     ) {
       report(node, "gabarit SQL non étiqueté");
     }
-    // 3. "SELECT ... " + x (ou x + " WHERE ...").
+    // 3. "SELECT ... " + x (ou x + " WHERE ..."), et query += x.
     if (
       ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      (node.operatorToken.kind === ts.SyntaxKind.PlusToken ||
+        node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken) &&
       [node.left, node.right].some((side) =>
         SQL_KEYWORD.test(literalText(side) ?? ""),
       )
@@ -79,7 +83,9 @@ export function findRawSql(file: string, source: string): Finding[] {
   return findings;
 }
 
-const root = new URL("..", import.meta.url).pathname;
+// import.meta.dir est un chemin, pas une URL : un dossier avec une espace ou
+// un accent (« Mes Projets ») ne devient pas « Mes%20Projets ».
+const root = `${import.meta.dir}/../`;
 
 async function scanProject() {
   const files = [
@@ -98,12 +104,15 @@ describe("aucune requête construite en collant du texte (bloc 2, étape 8)", ()
       'await sql.unsafe("SELECT id FROM restaurants WHERE name = \'" + q + "\'");',
       "const query = `SELECT id FROM restaurants WHERE name = '${q}'`;",
       'const query = "DELETE FROM orders WHERE id = " + id;',
+      'query += "SELECT id FROM restaurants"; await sql["unsafe"](query);',
     ].join("\n");
     expect(findRawSql("exemple.ts", bad).map((f) => [f.line, f.rule])).toEqual([
       [1, "appel à .unsafe()"],
       [1, "SQL construit par concaténation (+)"],
       [2, "gabarit SQL non étiqueté"],
       [3, "SQL construit par concaténation (+)"],
+      [4, "SQL construit par concaténation (+)"],
+      [4, "appel à .unsafe()"],
     ]);
     const good = [
       "await sql`SELECT id FROM restaurants WHERE name ILIKE ${pattern}`;",

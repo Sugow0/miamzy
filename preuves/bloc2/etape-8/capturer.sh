@@ -26,7 +26,9 @@ echo "URL réellement envoyée : $(curl -s -o /dev/null -w '%{url_effective}' -G
 
 echo; echo "### C. Les jokers de LIKE sont des caractères ordinaires"
 for q in "%%" "__" "' OR '1'='1' --" "x'; DROP TABLE restaurants; --" "PIZ"; do
-  printf '%-34s -> %s résultat(s) %s\n' "q=$q" "$(search "$q" | jq '.data | length')" "$(search "$q" | jq -c '[.data[].name]')"
+  # Une seule requête par valeur : le nombre et les noms viennent de la même réponse.
+  r=$(search "$q")
+  printf '%-34s -> %s résultat(s) %s\n' "q=$q" "$(jq '.data | length' <<<"$r")" "$(jq -c '[.data[].name]' <<<"$r")"
 done
 printf '%-34s -> %s\n' "q=% (trop court)" "$(curl -s -o /dev/null -w '%{http_code}' -G "$API/v1/restaurants" --data-urlencode "q=%" -H "Authorization: Bearer $T") ($(search "%" | jq -r .error.code))"
 echo "restaurants en base après ces recherches : $($PSQL -c "SELECT count(*) FROM restaurants")"

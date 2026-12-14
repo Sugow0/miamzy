@@ -1011,15 +1011,17 @@ Un gabarit étiqueté `sql\`...\`` est accepté : chaque `${...}` y devient un p
 - Scanner aussi `test/` : `setup.ts` y a son `unsafe` légitime et les tests fabriquent volontairement du code dangereux (le témoin ci-dessous).
 
 **Vérifié :**
-- **Témoin positif** (premier test du fichier) : sur un extrait de code contenant `sql.unsafe("SELECT ... '" + q + "'")`, `` `SELECT ... '${q}'` `` et `"DELETE ... " + id`, le détecteur trouve les 4 problèmes attendus, à la bonne ligne ; sur des gabarits étiquetés (dont un imbriqué) et un message d'erreur `` `Statut actuel : ${status}` ``, il ne trouve rien ;
+- **Témoin positif** (premier test du fichier) : sur un extrait de code contenant `sql.unsafe("SELECT ... '" + q + "'")`, `` `SELECT ... '${q}'` `` `"DELETE ... " + id`, et `query += "SELECT ..."` suivi de `sql["unsafe"](query)` (ajouté après la revue de la PR #23), le détecteur trouve les 6 problèmes attendus, à la bonne ligne ; sur des gabarits étiquetés (dont un imbriqué) et un message d'erreur `` `Statut actuel : ${status}` ``, il ne trouve rien ;
 - sur le projet : 0 problème, et `db/seed.ts` compté exactement une fois.
 
 **Sabotages** (sur une copie de sauvegarde de `src/routes/restaurants.ts`, restaurée ensuite) :
 - ajouter dans la route une ligne jamais exécutée, `const debug = sql.unsafe("SELECT id FROM restaurants WHERE name = '" + q + "'")` : **exactement 1 test rouge**, « le code de l'API ne construit aucune requête SQL avec du texte », qui cite la ligne 38 deux fois (`.unsafe()` et concaténation). Les tests de comportement restent verts : la ligne n'est jamais exécutée. C'est le cas que seul ce garde-fou attrape ;
 - faire de la vraie requête un `sql.unsafe` concaténé : ce test et deux tests de recherche tombent (voir D33).
 
+**Revue de code de la PR #23 (corrections avant fusion, remarques mineures seulement) :** le contrat citait `q=%` comme exemple alors que `q` fait au moins 2 caractères : l'exemple devient `q=%%`. Le garde-fou calculait le dossier à lire depuis une URL (`Mes Projets` serait devenu `Mes%20Projets`, dossier introuvable) : il part de `import.meta.dir`. Il voit maintenant aussi `+=` et `sql["unsafe"](...)`, avec un cas de plus dans le témoin. Le script de preuve envoyait chaque recherche de la section C deux fois (nombre et noms pris dans deux réponses différentes) : une seule requête par valeur.
+
 **Limites assumées (c'est une heuristique) :**
-- Il ne suit pas les données : un texte SQL assemblé par `[...].join(" ")`, `String.concat`, `replace` ou dans une fonction d'un autre fichier, puis passé à un pilote autre que `Bun.sql`, n'est pas vu. Il ne voit que `.unsafe` et les deux formes de collage directes.
+- Il ne suit pas les données : un texte SQL assemblé par `[...].join(" ")`, `String.concat`, `replace` ou dans une fonction d'un autre fichier, puis passé à un pilote autre que `Bun.sql`, n'est pas vu. Il ne voit que `.unsafe` (aussi écrit `sql["unsafe"]`) et le collage direct (`+`, `+=`, gabarit non étiqueté) **d'un texte qui contient SELECT, INSERT, UPDATE ou DELETE** : `query += q` sur une variable qui contient déjà du SQL n'est pas vu, ni un `.unsafe` récupéré par déstructuration (`const { unsafe } = sql`).
 - Les mots-clés cherchés sont `SELECT`, `INSERT`, `UPDATE`, `DELETE` : un `DROP` ou un `WHERE` collés seuls passent. Un gabarit étiqueté par autre chose que `sql` (n'importe quelle fonction) est accepté.
 - Un message d'erreur non étiqueté qui contiendrait par exemple « update » et une valeur serait signalé à tort : on le reformulerait.
 - Les scripts de preuve collent des valeurs dans `psql -c` (tableau ci-dessus). Ces valeurs sont des UUID lus dans la base ou des constantes du script, et ces scripts ne tournent qu'en local ; ils ne sont pas couverts par le garde-fou (Bash, pas TypeScript). Les réécrire avec `psql -v` (variables `:'id'`) serait plus propre ; non fait, ces preuves sont figées.

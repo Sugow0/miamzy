@@ -132,7 +132,7 @@ export interface paths {
          * @description Restaurants dont le nom CONTIENT `q`, sans tenir compte de la casse
          *     (`piz` trouve « Pizza Napoli »). Les accents comptent (`creperie` ne
          *     trouve pas « Crêperie »). `%`, `_` et `\` sont des caractères comme les
-         *     autres : `q=%` cherche un nom qui contient le signe pour cent, il ne
+         *     autres : `q=%%` cherche un nom qui contient deux signes pour cent, il ne
          *     renvoie pas toute la table. 20 résultats au plus, triés par nom ; aucun
          *     résultat donne 200 avec une liste vide.
          */
