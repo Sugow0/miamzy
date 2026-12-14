@@ -112,6 +112,12 @@ describe("ce que dit le jeton partenaire (D37)", () => {
       call(`/v1/orders/${order.body.id}`, { token }),
       call(`/v1/users/${w.userId}`, { token }),
       call("/v1/admin/orders", { token }),
+      call("/v1/restaurants?q=test", { token }),
+      call(`/v1/users/${w.userId}`, {
+        method: "PATCH",
+        token,
+        json: { firstName: "Pirate" },
+      }),
       call(`/v1/orders/${order.body.id}`, {
         method: "PATCH",
         token,

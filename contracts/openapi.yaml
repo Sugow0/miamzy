@@ -29,8 +29,9 @@ info:
       script d'administration. Nouvelle route `GET /v1/restaurants/{id}/orders`
       (schéma `PartnerOrder`, sans identifiant de client ni de livreur).
       Extension `x-scopes`. Nouvelle erreur 401 `TOKEN_REVOKED` (accès du
-      partenaire retiré). 403 déclaré sur `GET /v1/orders`, `GET /v1/orders/{id}`
-      et `GET /v1/users/{id}`, qu'un jeton partenaire reçoit.
+      partenaire retiré). 403 déclaré sur `GET /v1/orders`, `GET /v1/orders/{id}`,
+      `GET /v1/users/{id}` et `GET /v1/restaurants`, qu'un jeton partenaire
+      reçoit.
     - 2.4.0 (additif) : recherche de restaurants par nom,
       `GET /v1/restaurants?q=` (client, livreur, admin). `q` obligatoire, 2 à
       50 caractères ; recherche « contient », insensible à la casse ; `%`, `_`
@@ -354,6 +355,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
