@@ -852,7 +852,7 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 | `ci_only_not_a_secret` | `.github/workflows/ci.yml` | Mot de passe d'un PostgreSQL de service créé pour un seul job de CI, joignable seulement depuis ce job, détruit avec lui, qui ne contient que les données des tests. Le connaître ne donne accès à rien. Un secret GitHub n'apporterait rien et cacherait une valeur qu'il faut pouvoir lire pour rejouer la CI. Le nom de la valeur le dit. Non modifié par cette étape. |
 | `cle-de-test-uniquement-…` | `apps/api/test/helpers.ts` | Clé des tests : elle signe des jetons pour une base `*_test` vidée à chaque test. L'API réelle prend sa clé dans `.env` : un jeton signé avec la clé des tests y est refusé (401). |
 | Mots de passe des comptes de test et de preuve | `apps/api/test/*.ts`, `preuves/bloc2/*/capturer.sh` et `captures.txt` | Comptes jetables, créés par le test ou le script sur une base locale (D16 : jamais `DEMO_PASSWORD` dans une capture). |
-| Jetons JWT des captures | `preuves/bloc2/etape-2` et `etape-3` | Jetons de 15 minutes, expirés depuis. L'un d'eux est signé par la clé locale actuelle : il ne la révèle pas, et une clé de 32 octets aléatoires ne se retrouve pas par essais (2^256 possibilités). |
+| Jetons JWT des captures | `preuves/bloc2/etape-2` et `etape-3` | Jetons de 15 minutes, expirés depuis. Celui de l'étape 2 est signé par la clé locale actuelle : il ne la révèle pas, et une clé de 32 octets aléatoires ne se retrouve pas par essais (2^256 possibilités). |
 | `miamzy_dev` | Historique Git (`docker-compose.yml`, `.env.example`, `README.md`) | **C'était un secret** : le mot de passe de développement de la base, en valeur par défaut. Il est public pour toujours (historique). Il est donc **retiré** (ce commit) **et changé** sur chaque poste (procédure en D36). |
 
 Hors du dépôt, et hors de cette liste : les identifiants GitHub de chacun (gestionnaire de `git`, `gh`). La CI n'utilise aucun secret GitHub (`permissions: contents: read`, `persist-credentials: false`, D12).
@@ -885,3 +885,85 @@ Hors du dépôt, et hors de cette liste : les identifiants GitHub de chacun (ges
 - Les secrets sont en clair dans `.env` : quiconque lit les fichiers de la session (sauvegarde, logiciel malveillant, autre utilisateur avec accès) les lit.
 - Le port 5434 est publié sur toutes les interfaces. **Proposition, non appliquée** (hors du changement approuvé pour `docker-compose.yml`) : `"127.0.0.1:5434:5432"`, pour que la base ne soit joignable que depuis la machine elle-même.
 - Toute commande `docker compose` (y compris `db:down`) lit maintenant `DB_PASSWORD` : sans `.env`, elle s'arrête sur le même message.
+
+## D36 – Où vivent les secrets et comment un nouveau membre les obtient (bloc 2, étape 9)
+**Question de l'énoncé : où vivent-ils, et comment un nouveau membre du groupe les récupère-t-il ?**
+
+**Réponse (choix du groupe) : il ne les récupère pas, il génère les siens.** Tout tourne en local (base Docker, API, seed, tests) : aucun secret n'est commun à deux postes, donc aucun n'a besoin d'être transmis.
+
+| Où | Ce qui s'y trouve |
+|---|---|
+| `.env` à la racine (ignoré par Git, droits `600`) | Les trois secrets de D35, propres au poste. |
+| `.env.example` (versionné) | Les mêmes clés, sans valeur pour les secrets. |
+| Volume Docker `pgdata` | Le mot de passe du rôle `miamzy`, fixé **à la création du volume** : `POSTGRES_PASSWORD` n'est lu qu'à ce moment-là. |
+| Intégration continue | Aucun secret (D35). |
+
+**Arrivée d'un nouveau membre :**
+
+```bash
+bun install --frozen-lockfile
+bun run setup:env    # crée .env, secrets tirés au hasard, rien n'est affiché
+bun run db:up && bun run db:migrate && bun run db:seed
+```
+
+**Le script** (`apps/api/scripts/setup-env.ts`, lancé par `bun run setup:env` à la racine) :
+- lit `.env.example` et recopie chaque ligne telle quelle, sauf les secrets : `DB_PASSWORD` et `DEMO_PASSWORD` reçoivent 16 octets aléatoires (32 caractères hexadécimaux), `JWT_SECRET` 32 octets (64 caractères) ; `DB_PASSWORD` est placé dans `DATABASE_URL` et `TEST_DATABASE_URL` (par l'objet `URL`, pas par remplacement de texte) ;
+- tire les octets avec `randomBytes` de `node:crypto`, le générateur cryptographique du système (et non `Math.random`, prévisible). L'hexadécimal n'a aucun caractère à échapper dans une URL ni dans un shell ;
+- **refuse d'écraser un `.env` existant** : message « Refus : .env existe déjà… », code de sortie 1, fichier intact. Le refus est fait par le système au moment d'écrire (option `wx` : créer seulement), sans fenêtre entre « vérifier » et « écrire » ;
+- crée `.env` lisible par son seul propriétaire (`600`) et n'affiche aucune valeur, seulement les noms et les longueurs ;
+- s'arrête si `.env.example` ne déclare plus l'une des clés attendues, plutôt que d'écrire un `.env` incomplet.
+
+**Parce que :**
+- Rien à transmettre, rien à fuir : pas de `.env` envoyé par messagerie, dont l'historique garde une copie hors de notre contrôle.
+- Une fuite sur un poste n'expose que ce poste : chacun a sa base, sa clé de signature et ses comptes de démo.
+- Aucune dépendance : `node:crypto` et `node:fs` sont fournis par Bun.
+
+**Écarté :**
+- **Partager un `.env` commun** (messagerie, Drive) : des copies qu'on ne sait plus retrouver, et un seul secret pour tous les postes.
+- **Un gestionnaire de secrets d'équipe** (Bitwarden, 1Password, Vault) : utile pour un secret vraiment commun (base de production, clé d'API d'un prestataire). Nous n'en avons aucun. À reprendre le jour où il y en aura un.
+- **Chiffrer `.env` dans le dépôt** (`sops`, `git-crypt`) : il faut quand même distribuer la clé de déchiffrement, avec un outil de plus à installer.
+- **Écraser le `.env` existant** : les secrets en service seraient perdus, et la base, qui garde le mot de passe de sa création, ne l'accepterait plus.
+
+**Rotation du mot de passe de la base (à faire sur chaque poste qui utilise encore `miamzy_dev`).** À lancer depuis la racine du dépôt, base démarrée (`bun run db:up`). Le nouveau mot de passe reste dans une variable du shell : il n'est jamais affiché, et il passe à `psql` par l'entrée standard (`printf` est une commande interne du shell, elle n'apparaît pas dans la liste des processus).
+
+```bash
+# 1. Nouveau mot de passe, jamais affiché
+NEW_DB_PASSWORD=$(openssl rand -hex 16)
+
+# 2. Le changer dans la base qui tourne (dans le conteneur, une connexion locale n'a pas besoin de mot de passe)
+printf "ALTER ROLE miamzy PASSWORD '%s';\n" "$NEW_DB_PASSWORD" \
+  | docker compose exec -T db psql -U miamzy -d miamzy -v ON_ERROR_STOP=1
+# attendu : ALTER ROLE
+
+# 3. Le reporter dans .env : DB_PASSWORD et les deux URL (DATABASE_URL, TEST_DATABASE_URL)
+OLD_DB_PASSWORD=$(grep '^DB_PASSWORD=' .env | cut -d= -f2-)
+sed -i.bak -e "s/^DB_PASSWORD=.*/DB_PASSWORD=$NEW_DB_PASSWORD/" \
+  -e "s/:$OLD_DB_PASSWORD@/:$NEW_DB_PASSWORD@/" .env && rm .env.bak
+
+# 4. Contrôler, sans rien afficher de secret
+grep -c ":$NEW_DB_PASSWORD@" .env          # attendu : 2
+bun -e 'const s = new Bun.SQL("postgres://miamzy:miamzy_dev@localhost:5434/miamzy"); await s`select 1`.then(() => console.log("ancien mot de passe ACCEPTÉ : rotation pas faite"), () => console.log("ancien mot de passe refusé")); await s.close();'
+bun run db:status && bun run test
+unset NEW_DB_PASSWORD OLD_DB_PASSWORD
+```
+
+- La base de test (`miamzy_test` ou une base `*_test` propre à un worktree) est sur le même serveur, avec le même rôle : elle change en même temps. **Tout `.env` qui pointe vers ce serveur** (autres worktrees compris) doit recevoir le nouveau mot de passe (étape 3 dans chacun).
+- Puis relancer l'API si elle tourne (elle a lu l'ancienne URL au démarrage).
+- **`JWT_SECRET`, facultatif mais gratuit :** la clé n'est pas dans l'historique (preuve ci-dessous), mais un jeton expiré qu'elle a signé est dans la capture de l'étape 2 (D35). La changer ne coûte qu'une reconnexion :
+  `sed -i.bak "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak`, puis relancer l'API.
+- `DEMO_PASSWORD` : 0 occurrence dans l'historique, pas de rotation nécessaire. Pour le changer quand même : nouvelle valeur dans `.env`, puis `bun run db:seed` (qui vide les tables).
+
+**Vérifié :**
+- Le script, dans une copie du dépôt hors du worktree (`.env.example`, `package.json`, le script) : `.env` créé en `-rw-------`, `DB_PASSWORD` et `DEMO_PASSWORD` de 32 caractères hexadécimaux, `JWT_SECRET` de 64, les deux URL contiennent `DB_PASSWORD` (2 lignes), toutes les autres lignes identiques au modèle ; `docker compose config` lit dans ce `.env` un `POSTGRES_PASSWORD` identique à `DB_PASSWORD`. Deuxième lancement : « Refus : .env existe déjà… », code 1, empreinte du fichier inchangée. Dans le worktree, dont le `.env` existe : même refus, `.env` inchangé.
+- `test/secrets.test.ts`, 6 tests de plus : `.env.example` n'a aucune valeur pour les secrets ni de mot de passe dans les URL ; longueurs et alphabet des secrets ; la clé générée passe le contrôle de démarrage ; mot de passe placé dans les deux URL ; le reste recopié ligne à ligne ; deux tirages différents ; modèle incomplet refusé en nommant la clé ; création en `600` puis refus d'écraser (`EEXIST`), contenu inchangé.
+- **Sabotage** (copie de sauvegarde) : remplacer l'option `wx` par `w` (écraser). Résultat : exactement 1 test rouge sur 10, « crée .env… et refuse ensuite de l'écraser ».
+- **La rotation**, sur un PostgreSQL 18 jetable (conteneur à part, port 55434, détruit ensuite ; `docker exec -i` à la place de `docker compose exec -T db` ; la base partagée n'a pas été modifiée) et une copie de `.env` de même forme : avant, l'ancien mot de passe est accepté depuis l'hôte ; après l'étape 2, l'ancien est refusé et le nouveau accepté ; après l'étape 3, 2 URL et la ligne `DB_PASSWORD` portent le nouveau, 0 `miamzy_dev` restant ; 0 occurrence du nouveau mot de passe dans le journal du conteneur. Sur la base partagée, seul le passage par l'entrée standard de `docker compose exec -T db psql` a été essayé, avec un `select` en lecture. Le contrôle de l'ancien mot de passe (étape 4) a été lancé sur la base actuelle, avant rotation : « ancien mot de passe ACCEPTÉ : rotation pas faite » ; avec un faux mot de passe : « refusé ».
+- **Erreur commise pendant cette vérification :** le premier contrôle se connectait depuis l'intérieur du conteneur (`psql -h 127.0.0.1`) et l'ancien mot de passe semblait encore accepté. L'image `postgres` fait confiance aux connexions locales du conteneur sans mot de passe : seule une connexion depuis l'hôte vérifie le mot de passe. Le contrôle passe donc par l'hôte.
+
+**Limites assumées :**
+- **La rotation n'est pas faite par cette étape** : la base partagée par les worktrees en cours accepte encore `miamzy_dev` jusqu'à ce que la procédure soit appliquée. Personne ne peut l'imposer aux autres postes : chacun la lance.
+- À l'étape 3, `sed` reçoit le mot de passe en argument : il est visible un instant dans la liste des processus, pour un autre utilisateur de la même machine. Acceptable sur un poste personnel.
+- Si l'instruction `ALTER ROLE` échouait, PostgreSQL écrirait l'instruction, mot de passe compris, dans le journal du conteneur. Avec une valeur hexadécimale, l'instruction est toujours bien formée.
+- Dans le conteneur, la connexion locale se passe de mot de passe : qui accède à Docker sur le poste est administrateur de la base, quel que soit `DB_PASSWORD`.
+- En production, les secrets viendraient de la plateforme d'hébergement (variables d'environnement, gestionnaire de secrets), pas d'un fichier `.env`. Non traité : il n'y a pas de production.
+- Chaque poste a son propre `DEMO_PASSWORD` : une démonstration sur un autre poste se fait avec le `.env` de ce poste.
