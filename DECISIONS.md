@@ -331,3 +331,109 @@ ORDER BY id;
 - La base de développement compte 5 003 commandes et non 5 000 : les scripts de preuve en créent.
 
 **Révisé le même jour.** La première version choisissait pour chaque étape le passage qui nous semblait le plus parlant. La relecture de l'énoncé a montré que trois images ne montraient pas la preuve demandée : une seule route à l'étape 1 (« une capture de chaque route »), le cas des envois en parallèle à l'étape 4 (« les 3 réponses côte à côte et la table des paiements ») et d'autres sections à l'étape 7 (« avec et sans code promo »). Les passages suivent maintenant l'énoncé : 5 images pour l'étape 1 (`capture-1.png` à `capture-5.png`), 3 pour l'étape 2 (trois erreurs différentes), et une seule pour les autres étapes.
+
+# Bloc 2 : sécuriser l'API
+
+Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posées par l'assistant, réponses du groupe) :
+
+- **`/v1` conservé, tout privé par défaut.** Une route ouverte est une faille, pas un comportement à préserver pour les anciennes apps. Chaque route publique est déclarée comme telle, intentionnellement : une route oubliée reste fermée.
+- **Contrat :** 1.2.0 pour l'inscription (additif), puis 2.0.0 quand le jeton devient obligatoire (rupture assumée, sans `/v2`).
+- **Champs non prévus : refus 422** sur toutes les routes, y compris quand l'énoncé dit « ignoré ». Le contrat (`additionalProperties: false`) refuse déjà ; le client apprend son erreur au lieu de la voir avalée.
+- **Preuves** dans `preuves/bloc2/etape-<n>/`, même méthode qu'au TP 1 (D13) : `capturer.sh`, `captures.txt`, image PNG.
+
+## D14 – Rôles et droits (bloc 2, étape 1)
+**Choix :** trois rôles en base, colonne `users.role` (type `user_role` : `client`, `courier`, `admin`), défaut `client`. Le tableau est écrit avant le code ; chaque case est mise en œuvre à l'étape indiquée.
+
+| Action | Sans jeton | `client` | `courier` | `admin` | Étape |
+|---|---|---|---|---|---|
+| S'inscrire (`POST /v1/users`) | oui | non | non | non | 1 |
+| Se connecter (`POST /v1/tokens`) | oui | oui | oui | oui | 2 |
+| Chercher un restaurant (`GET /v1/restaurants`) | oui | oui | oui | oui | 8 |
+| Créer une commande | non | pour lui seul | non | non | 2, 4 |
+| Lister les commandes (`GET /v1/orders`) | non | les siennes | celles qu'il livre | les siennes (aucune) | 4 |
+| Voir une commande | non | la sienne | celle qu'il livre | toutes | 4 |
+| Payer une commande | non | la sienne | non | non | 4 |
+| Marquer une commande livrée | non | non | celle qu'il livre | non | 5 |
+| Lister toutes les commandes (route admin) | non | non | non | oui | 5 |
+| Voir un profil | non | le sien | le sien | tous | 4 |
+| Modifier un profil (`firstName`, `phone`) | non | le sien | le sien | le sien | 7 |
+| Émettre ou révoquer un jeton partenaire | non | non | non | oui | 10 |
+
+« non » sur une ressource qui existe ailleurs = la même réponse que si elle n'existait pas (404), pour ne rien révéler (étape 4). « non » sur une route réservée = 403 (étape 5).
+
+**Parce que :**
+- Le rôle est une donnée du compte, donc une colonne. Un `enum` Postgres refuse toute autre valeur en base, même par une requête SQL écrite à la main.
+- Défaut `client` : un compte créé sans rôle explicite a le moins de droits possible.
+- L'admin **voit** tout mais ne livre pas et ne paie pas : il ne peut pas falsifier une livraison ni un paiement au nom d'un client. Séparer « voir » et « agir » limite ce que vaut un compte admin volé.
+
+**Écarté :**
+- Une table `roles` + table de liaison (plusieurs rôles par compte) : aucun besoin ici, et chaque requête d'autorisation demanderait une jointure.
+- Un booléen `is_admin` : ne sait pas représenter le livreur, et pousse à ajouter un booléen par rôle.
+
+**Migration :** `20261213212841_user_roles`, additive (colonne avec défaut). Les 200 comptes existants deviennent `client`. SQL produit par `prisma migrate diff` (lecture seule) plutôt que `migrate dev`, qui peut réinitialiser la base. `db:drift` : « No difference detected ».
+
+**Limites assumées :**
+- Un compte a un seul rôle : un livreur qui veut commander a besoin d'un second compte.
+- Le rôle n'a pas d'historique : on ne sait pas qui a promu un compte, ni quand.
+
+## D15 – Stockage du mot de passe (bloc 2, étape 1)
+**Choix :** Argon2id, fourni par Bun (`Bun.password`), avec les paramètres minimaux de l'OWASP : 19 Mio de mémoire, 2 passes, 1 fil (`src/passwords.ts`). Le hash stocké contient l'algorithme, les paramètres et un sel aléatoire de 16 octets (`$argon2id$v=19$m=19456,t=2,p=1$<sel>$<hash>`). L'inscription (`POST /v1/users`) hache puis insère ; elle ne renvoie que `id`, `firstName`, `createdAt`.
+
+**Pourquoi pas SHA-256 :** SHA-256 est conçu pour être **rapide**. Une carte graphique en calcule des milliards par seconde : une base volée de hash SHA-256 tombe en quelques heures pour tous les mots de passe courants, et sans sel, deux comptes au même mot de passe ont le même hash (une seule attaque les ouvre tous, et des tables précalculées existent). Argon2id est **lent exprès** (12 ms mesurées par hash) et **gourmand en mémoire** (19 Mio par essai) : la mémoire est ce qui coûte cher sur une carte graphique, donc l'attaquant ne peut pas paralléliser massivement. Le sel rend chaque hash unique.
+
+**Parce que :**
+- Aucune dépendance : `Bun.password` est intégré au runtime (version épinglée du projet, Bun 1.3).
+- Paramètres explicites plutôt que le défaut de Bun (64 Mio) : à 64 Mio, 50 connexions simultanées réservent 3,2 Go de mémoire. 19 Mio est le minimum OWASP et garde le serveur à l'abri d'un afflux de connexions.
+- Paramètres stockés dans le hash : on pourra les durcir plus tard sans casser les anciens comptes (rehacher à la connexion suivante).
+- 12 à 128 caractères, sans règle de composition (NIST 800-63B) : la longueur protège, les règles « majuscule + chiffre + symbole » poussent vers `Azerty1!`. Le maximum empêche d'envoyer un mot de passe de plusieurs mégaoctets à hacher.
+- E-mail ramené en minuscules : `Nina@…` et `nina@…` sont le même compte. L'unicité repose sur la contrainte `UNIQUE` et `ON CONFLICT DO NOTHING`, pas sur « chercher puis insérer » (deux inscriptions simultanées ne passent pas toutes les deux).
+
+**Écarté :**
+- **bcrypt** : peu gourmand en mémoire (donc plus rapide sur carte graphique) et tronque silencieusement au-delà de 72 octets.
+- **SHA-256, même salé** : trop rapide, voir plus haut.
+- **Accepter puis ignorer un champ `role` à l'inscription** (lettre de l'énoncé : « quoi qu'on envoie ») : le groupe a choisi le refus 422 partout. Le compte n'est pas créé, et aucun admin non plus : l'intention de l'énoncé est tenue.
+
+**Inscription avec un e-mail déjà pris : `409 EMAIL_TAKEN`** (choix du groupe). **Limite assumée :** cette réponse révèle qu'un compte existe pour cet e-mail (énumération, cas 2 du cours). Sans envoi d'e-mail de confirmation, on ne peut pas répondre la même chose aux deux cas sans tromper l'utilisateur. Le limiteur par IP (60 requêtes par minute) freine l'énumération ; la connexion, elle, ne révèle rien (étape 2).
+
+**Vérifié** (`test/users.test.ts`, 5 tests) : compte créé avec le rôle `client`, clés exactes de la réponse, mot de passe absent de la réponse ; hash en base commençant par `$argon2id$` et ne contenant pas le mot de passe ; `role: admin` → 422 et 0 compte en base ; mot de passe de 5 caractères → 422 et 0 compte ; e-mail repris avec une autre casse → 409, 1 seul compte.
+
+**Limites assumées :**
+- Aucune vérification que le mot de passe n'a pas déjà fuité (liste Have I Been Pwned) : il faudrait un appel réseau ou une liste locale de plusieurs Go.
+- Les paramètres Argon2id sont le minimum OWASP, pas un réglage mesuré en production.
+
+## D16 – Qui crée un admin (bloc 2, étape 1)
+**Choix :** **personne, par l'API.** L'inscription crée toujours un `client` (D15) et aucune route ne change un rôle. Les comptes `courier` et `admin` n'existent que par le seed (`bun run db:seed`, refusé hors `localhost`), c'est-à-dire par quelqu'un qui a déjà accès à la machine et à la base.
+
+**Comptes de démonstration** (jeu de données : 2 clients, 1 livreur, 1 admin, demandé par l'énoncé) :
+
+| E-mail | Rôle | Commandes |
+|---|---|---|
+| `client1@miamzy.test` | `client` | 25 (reprises du jeu existant) |
+| `client2@miamzy.test` | `client` | 25 |
+| `livreur@miamzy.test` | `courier` | aucune passée (les livraisons arrivent à l'étape 4) |
+| `admin@miamzy.test` | `admin` | aucune |
+
+**Mot de passe :** lu dans la variable `DEMO_PASSWORD` du `.env` (non versionné), haché avec Argon2id par `db/seed.ts`, un hachage par compte (chacun son sel). Le seed refuse de tourner si la variable manque ou fait moins de 12 caractères. **Aucun mot de passe n'est écrit dans le dépôt**, ni en clair ni haché. Les 200 autres comptes gardent un hash factice (`$seed$not-a-real-hash$…`) : personne ne peut s'y connecter.
+
+**Parce que :**
+- Une route « promouvoir en admin » est la cible la plus rentable de l'API : une seule faille d'autorisation dessus donne tout. Ne pas l'écrire, c'est ne pas avoir à la protéger.
+- Les deux clients de démo sont deux comptes du jeu existant (`user1` et `user2`, adresse renommée **après** la répartition des commandes) : ils ont déjà 25 commandes chacun, ce qui sert aux preuves de l'étape 4. La répartition des 5 000 commandes ne change pas.
+
+**Écarté :**
+- Une route admin `PATCH /v1/users/{id}/role` : utile en production, mais une surface d'attaque de plus, et l'énoncé ne la demande pas.
+- Un mot de passe de démo écrit dans le README ou le seed : c'est un secret dans le dépôt (étape 9).
+- Le même hash copié sur les 4 comptes : 4 comptes avec un hash identique, exactement ce que le sel doit empêcher.
+
+**Vérifié :** `bun run db:seed` affiche 202 comptes, dont les 4 de démo avec un hash `$argon2id$v=19$m=19456,t=2,p=1…`.
+
+**Limites assumées :**
+- En production, créer le premier admin demanderait un script d'administration (même principe : accès à la machine), pas encore écrit.
+- Les 4 comptes de démo partagent le même mot de passe (hachés séparément) : acceptable pour une démo locale, jamais en production.
+
+**Revue de code de la PR #14 (corrections avant fusion) :**
+- **Une 500 provoquée par un client** : un prénom contenant un caractère NUL (`\u0000`) passait la validation du contrat, puis PostgreSQL refusait l'octet et l'API répondait 500. Le contrat refuse maintenant les caractères de contrôle et un prénom fait seulement d'espaces (`pattern` de `firstName`) : 422 avant toute requête. Testé (`users.test.ts`).
+- **L'unicité de l'e-mail dépendait de chaque appelant** : l'index `UNIQUE` est sensible à la casse, seule la route d'inscription mettait l'adresse en minuscules. La base l'exige désormais (contrainte `users_email_lowercase`, migration écrite à la main car Prisma ne modélise pas les `CHECK`). Testé, sabotage compris : sans la contrainte, exactement le test « la base refuse une adresse en majuscules » échoue.
+- **Le seed vérifie qu'il trouve chacun des 4 comptes de démo** : s'il en manque un, il s'arrête en erreur au lieu de laisser un compte sans mot de passe utilisable.
+- Constaté, non réécrit (historique poussé) : la migration `user_roles` a été commitée sous `feat(db)` avec le schéma, au lieu d'un commit `chore(db)` séparé.
+
+**Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé (contrôle de bon sens seulement : il vaut 0 pour tout hash, la preuve que c'est de l'Argon2id est le préfixe `$argon2id$` affiché, et les tests vérifient le mot de passe contre le hash) ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).

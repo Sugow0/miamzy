@@ -13,6 +13,15 @@ enum OrderStatus {
   @@map("order_status")
 }
 
+// Rôle d'un compte (bloc 2, étape 1). L'inscription publique crée toujours un client.
+enum UserRole {
+  client
+  courier
+  admin
+
+  @@map("user_role")
+}
+
 enum PaymentMethod {
   card
 
@@ -31,6 +40,7 @@ model User {
   email        String   @unique
   phone        String
   passwordHash String   @map("password_hash")
+  role         UserRole @default(client)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   orders Order[]

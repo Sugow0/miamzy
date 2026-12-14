@@ -1,19 +1,57 @@
 import type { SQL } from "bun";
 import { Hono } from "hono";
 import type { components } from "../api";
-import { notFound } from "../errors";
-import { type Env, operation } from "../http";
+import { ApiError, notFound } from "../errors";
+import { type Env, operation, readBody } from "../http";
+import { hashPassword } from "../passwords";
 
 type User = components["schemas"]["User"];
+type CreateUserRequest = components["schemas"]["CreateUserRequest"];
+
+type UserRow = { id: string; first_name: string; created_at: Date };
+
+const toUser = (row: UserRow): User => ({
+  id: row.id,
+  firstName: row.first_name,
+  createdAt: row.created_at.toISOString(),
+});
 
 export function usersRoutes(sql: SQL) {
   const app = new Hono<Env>();
+
+  app.post(
+    "/",
+    operation("createUser", async (c) => {
+      // Le contrat refuse tout champ non prévu (dont `role`) avant d'arriver ici.
+      const body = await readBody<CreateUserRequest>(c, "createUser");
+      const passwordHash = await hashPassword(body.password);
+
+      // Le rôle n'est jamais lu dans la requête : il vaut toujours 'client'.
+      // ON CONFLICT plutôt que « chercher puis insérer » : deux inscriptions
+      // simultanées avec le même e-mail ne peuvent pas passer toutes les deux.
+      const [row]: UserRow[] = await sql`
+        INSERT INTO users (first_name, email, phone, password_hash, role)
+        VALUES (${body.firstName}, ${body.email.toLowerCase()}, ${body.phone}, ${passwordHash}, 'client')
+        ON CONFLICT (email) DO NOTHING
+        RETURNING id, first_name, created_at`;
+      if (!row) {
+        throw new ApiError(
+          409,
+          "EMAIL_TAKEN",
+          "Un compte existe déjà avec cet e-mail.",
+        );
+      }
+
+      c.header("Location", `/v1/users/${row.id}`);
+      return c.json(toUser(row), 201);
+    }),
+  );
 
   app.get(
     "/:id",
     operation<{ id: string }>("getUser", async (c, { id }) => {
       // Liste blanche de colonnes : email, téléphone et hash ne sont jamais lus.
-      const [row] = await sql`
+      const [row]: UserRow[] = await sql`
         SELECT id, first_name, created_at FROM users WHERE id = ${id}`;
       if (!row) {
         throw notFound(
@@ -21,12 +59,7 @@ export function usersRoutes(sql: SQL) {
           "Aucun utilisateur ne porte cet identifiant.",
         );
       }
-      const user: User = {
-        id: row.id,
-        firstName: row.first_name,
-        createdAt: row.created_at.toISOString(),
-      };
-      return c.json(user, 200);
+      return c.json(toUser(row), 200);
     }),
   );
 

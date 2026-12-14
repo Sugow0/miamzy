@@ -82,6 +82,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Créer un compte (inscription)
+         * @description Crée toujours un compte de rôle `client`. Aucun champ ne permet de
+         *     choisir le rôle : un champ non prévu (dont `role`) est refusé en 422 et
+         *     aucun compte n'est créé. Les comptes livreur et admin sont créés par le
+         *     seed, jamais par l'API.
+         *     Le mot de passe (12 à 128 caractères) est haché avec Argon2id ; il
+         *     n'apparaît dans aucune réponse.
+         *     Un e-mail déjà utilisé donne 409 `EMAIL_TAKEN`.
+         */
+        post: operations["createUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users/{id}": {
         parameters: {
             query?: never;
@@ -187,6 +213,15 @@ export interface components {
             id: string;
             firstName: string;
             createdAt: components["schemas"]["Timestamp"];
+        };
+        CreateUserRequest: {
+            /** Format: email */
+            email: string;
+            /** @description 12 caractères au minimum, sans règle de composition (NIST 800-63B). 128 au maximum : un mot de passe géant ferait tourner Argon2 longtemps. */
+            password: string;
+            firstName: string;
+            /** @description Numéro au format international E.164 (ex. `+33611223344`). */
+            phone: string;
         };
         ErrorDetail: {
             /** @description Champ ou paramètre en cause (ex. `items`, `limit`). */
@@ -438,6 +473,53 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    createUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Compte créé. Seul le profil public est renvoyé. */
+            201: {
+                headers: {
+                    /** @description URL du profil créé. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description Un compte existe déjà avec cet e-mail. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "EMAIL_TAKEN",
+                     *         "message": "Un compte existe déjà avec cet e-mail.",
+                     *         "details": []
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
         };

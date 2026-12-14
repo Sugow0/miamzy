@@ -1,0 +1,61 @@
+# Bloc 2, étape 1 : comptes et rôles
+
+### A. Inscription : 201, seul le profil public est renvoyé
+$ curl -si -X POST http://localhost:3100/v1/users -H content-type: application/json -d {"email":"preuve-1797197501@example.test","password":"mot de passe de la preuve 1","firstName":"Preuve","phone":"+33600000999"}
+HTTP/1.1 201 Created
+Location: /v1/users/01a27151-9296-7c67-bea5-3af3bf531276
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:31:40 GMT
+Content-Length: 105
+
+{
+  "id": "01a27151-9296-7c67-bea5-3af3bf531276",
+  "firstName": "Preuve",
+  "createdAt": "2026-12-13T21:31:41.079Z"
+}
+
+### B. Inscription en envoyant role admin : 422, aucun compte créé
+$ curl -si -X POST http://localhost:3100/v1/users -H content-type: application/json -d {"email":"admin-preuve-1797197501@example.test","password":"mot de passe de la preuve 1","firstName":"Pirate","phone":"+33600000998","role":"admin"}
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:31:41 GMT
+Content-Length: 158
+
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Le corps de la requête est invalide : voir 'details'.",
+    "details": [
+      {
+        "field": "role",
+        "issue": "champ inconnu"
+      }
+    ]
+  }
+}
+
+### C. Table des utilisateurs : comptes de démo et compte créé en A
+             email              |  role   |                 password_hash                  
+--------------------------------+---------+------------------------------------------------
+ client1@miamzy.test            | client  | $argon2id$v=19$m=19456,t=2,p=1$wgnBcBxg4Ws31C…
+ client2@miamzy.test            | client  | $argon2id$v=19$m=19456,t=2,p=1$8NoMUlksyLPbAh…
+ preuve-1797197501@example.test | client  | $argon2id$v=19$m=19456,t=2,p=1$JBOORQkCC+PTm1…
+ livreur@miamzy.test            | courier | $argon2id$v=19$m=19456,t=2,p=1$i9VQAKx+IIDtPW…
+ admin@miamzy.test              | admin   | $argon2id$v=19$m=19456,t=2,p=1$jzKS33rXmhr32R…
+(5 rows)
+
+### D. Répartition des rôles
+  role   | comptes 
+---------+---------
+ client  |     201
+ courier |       1
+ admin   |       1
+(3 rows)
+
+### E. Aucun mot de passe lisible
+comptes dont le hash contient le mot de passe de A : 0
+comptes avec un vrai hash Argon2id : 5
+comptes au hash factice (connexion impossible) : 198
+nouvelle inscription, clés de la réponse : createdAt, firstName, id
+occurrences du mot de passe dans cette réponse : 0
+témoin positif, occurrences du prénom envoyé : 1

@@ -60,6 +60,18 @@ FROM generate_series(1, 200) AS n;
 CREATE TEMP TABLE seed_users AS
 SELECT id, row_number() OVER (ORDER BY email) AS rn FROM users;
 
+-- Comptes de démonstration (bloc 2, étape 1) -----------------------------------
+-- Deux clients du jeu ci-dessus (ils ont donc des commandes) reçoivent une adresse
+-- connue. Le livreur et l'admin sont créés APRÈS seed_users : ils n'ont aucune
+-- commande. Leur mot de passe est posé par db/seed.ts (Argon2id de DEMO_PASSWORD) :
+-- aucun mot de passe n'est écrit dans ce fichier. Les 200 autres comptes gardent un
+-- hash factice : personne ne peut s'y connecter.
+UPDATE users SET email = 'client1@miamzy.test' WHERE email = 'user1@example.test';
+UPDATE users SET email = 'client2@miamzy.test' WHERE email = 'user2@example.test';
+INSERT INTO users (first_name, email, phone, password_hash, role) VALUES
+  ('Karim', 'livreur@miamzy.test', '+33600000301', '!', 'courier'),
+  ('Sonia', 'admin@miamzy.test',   '+33600000401', '!', 'admin');
+
 -- Commandes : 5 000, réparties sur 90 jours, la plus ancienne en premier --------
 -- Le jitter est soustrait (jamais de date dans le futur). L'id est un UUIDv7 décalé jusqu'à created_at : l'ordre des id suit l'ordre
 -- chronologique, ce qui rend le curseur (id DESC) cohérent avec created_at.
