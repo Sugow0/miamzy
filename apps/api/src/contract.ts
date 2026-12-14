@@ -56,16 +56,16 @@ type Parameter = {
   required?: boolean;
   schema: JsonSchema;
 };
-type ResponseObject = {
-  content?: { "application/json"?: { schema: JsonSchema } };
-};
+/** Corps décrits par type de média : `application/json`, `text/html` (2.6.0)… */
+type Content = Record<string, { schema?: JsonSchema }>;
+type ResponseObject = { content?: Content };
 type Operation = {
   operationId: string;
   security?: unknown[];
   "x-roles"?: string[];
   "x-scopes"?: string[];
   parameters?: (Parameter | Ref)[];
-  requestBody?: { content: { "application/json": { schema: JsonSchema } } };
+  requestBody?: { content: Content };
   responses: Record<string, ResponseObject | Ref>;
 };
 type Spec = {
@@ -127,7 +127,8 @@ type OperationInfo = {
   aliases: Map<string, string>;
   paramSpecs: Parameter[];
   bodyValidator?: ValidateFunction;
-  responses: Map<number, JsonSchema | undefined>;
+  /** Par statut : les types de média déclarés, et le schéma du corps JSON s'il y en a un. */
+  responses: Map<number, { mediaTypes: string[]; schema?: JsonSchema }>;
 };
 
 const key = (p: Parameter) =>
@@ -140,12 +141,25 @@ for (const methods of Object.values(spec.paths)) {
       deref<Parameter>(p, "parameters"),
     );
     const aliases = new Map(paramSpecs.map((p) => [key(p), p.name]));
-    const bodySchema = op.requestBody?.content["application/json"].schema;
-    const responses = new Map<number, JsonSchema | undefined>();
+    // Un corps JSON, ou un formulaire (2.6.0 : page d'autorisation, échange de
+    // code OAuth). Les deux se valident avec le même schéma : un formulaire lu
+    // par readForm() est un objet de chaînes.
+    const body = op.requestBody?.content;
+    const bodySchema = (
+      body?.["application/json"] ?? body?.["application/x-www-form-urlencoded"]
+    )?.schema;
+    const responses = new Map<
+      number,
+      { mediaTypes: string[]; schema?: JsonSchema }
+    >();
     for (const [status, response] of Object.entries(op.responses)) {
-      const resolved = deref<ResponseObject>(response, "responses");
-      const schema = resolved.content?.["application/json"]?.schema;
-      responses.set(Number(status), schema ? absolute(schema) : undefined);
+      const content =
+        deref<ResponseObject>(response, "responses").content ?? {};
+      const schema = content["application/json"]?.schema;
+      responses.set(Number(status), {
+        mediaTypes: Object.keys(content),
+        ...(schema && { schema: absolute(schema) }),
+      });
     }
     operations.set(op.operationId, {
       // Le contrat est privé par défaut (`security` global) : une opération n'est
@@ -159,8 +173,9 @@ for (const methods of Object.values(spec.paths)) {
       aliases,
       paramValidator: paramsAjv.compile({
         type: "object",
+        // Un paramètre peut reprendre un schéma partagé (2.6.0 : `RedirectUri`).
         properties: Object.fromEntries(
-          paramSpecs.map((p) => [key(p), p.schema]),
+          paramSpecs.map((p) => [key(p), absolute(p.schema)]),
         ),
         required: paramSpecs.filter((p) => p.required).map(key),
       }),
@@ -278,6 +293,47 @@ export function validateBody(operationId: string, body: unknown): void {
       );
 }
 
+const undeclaredStatus = (operationId: string, status: number) => [
+  {
+    field: "status",
+    issue: `statut ${status} non déclaré pour ${operationId}`,
+  },
+];
+
+/**
+ * Contrôle valable pour TOUTE réponse, HTML compris (2.6.0) : le statut est
+ * déclaré, et son type de média aussi (`text/html` pour une page,
+ * `application/json`) ; une réponse sans corps (302, 204) n'est permise que si
+ * le contrat n'en décrit pas. Le corps d'une page n'est pas comparé à un schéma
+ * (un document HTML n'en a pas) ; celui d'une réponse JSON l'est par
+ * checkResponse. Retourne les écarts, ou null si conforme.
+ */
+export function checkResponseMediaType(
+  operationId: string,
+  status: number,
+  mediaType: string | null,
+): ErrorDetail[] | null {
+  if (status >= 500) return null;
+  const declared = operationInfo(operationId).responses.get(status);
+  if (!declared) return undeclaredStatus(operationId, status);
+  if (mediaType === null) {
+    if (declared.mediaTypes.length === 0) return null;
+    return [
+      {
+        field: "content-type",
+        issue: `réponse sans corps, ${declared.mediaTypes.join(" ou ")} attendu pour le statut ${status} de ${operationId}`,
+      },
+    ];
+  }
+  if (declared.mediaTypes.includes(mediaType)) return null;
+  return [
+    {
+      field: "content-type",
+      issue: `${mediaType} non déclaré pour le statut ${status} de ${operationId}`,
+    },
+  ];
+}
+
 /**
  * Compare une réponse réelle au contrat. Retourne les écarts, ou null si conforme.
  * Les 5xx ne sont pas déclarés dans le contrat : ils ne sont pas contrôlés.
@@ -288,15 +344,9 @@ export function checkResponse(
   body: unknown,
 ): ErrorDetail[] | null {
   if (status >= 500) return null;
-  const schema = operationInfo(operationId).responses.get(status);
-  if (!operationInfo(operationId).responses.has(status)) {
-    return [
-      {
-        field: "status",
-        issue: `statut ${status} non déclaré pour ${operationId}`,
-      },
-    ];
-  }
+  const declared = operationInfo(operationId).responses.get(status);
+  if (!declared) return undeclaredStatus(operationId, status);
+  const schema = declared.schema;
   if (!schema) return null;
   let validate = responseValidators.get(schema);
   if (!validate) {

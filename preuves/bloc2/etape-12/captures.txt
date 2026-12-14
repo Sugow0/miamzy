@@ -1,0 +1,176 @@
+# Bloc 2, étape 12 (bonus) : l'écran d'autorisation
+
+### A. Enregistrer l'application (script d'administration, une fois)
+$ bun run oauth:register "Stats Repas (preuve)" "http://localhost:8765/retour"
+Application « Stats Repas (preuve) » enregistrée, adresse de retour http://localhost:8765/retour. Le secret est affiché une seule fois : il n'est gardé que haché.
+client_id=01a27451-3111-77dc-9ea2-ca5776fe9c1c
+client_secret=<secret> (43 caractères, affiché une seule fois par le script, jamais ici)
+ligne en base : Stats Repas (preuve) | http://localhost:8765/retour | secret_hash $argon2id$…
+
+### B. L'application envoie le client sur la page d'autorisation
+$ curl -si 'http://localhost:3112/v1/oauth/authorize?client_id=01a27451-3111-77dc-9ea2-ca5776fe9c1c&redirect_uri=http://localhost:8765/retour&state=etat-23595&scope=orders:read'
+HTTP/1.1 200 OK
+Content-Security-Policy: default-src 'none'; style-src 'sha256-QB1ttORCQZ4gYRMWaeTN81BCChmMYg3AWdiTo3CNDAk='; form-action 'self' http://localhost:8765; frame-ancestors 'none'; base-uri 'none'
+X-Frame-Options: DENY
+Cache-Control: no-store
+Content-Type: text/html; charset=UTF-8
+titre de la page : <h1><strong>Stats Repas (preuve)</strong> souhaite lire vos commandes</h1>
+boutons : Autoriser Refuser
+balises <script> dans la page : 0
+capture-1.png : la même adresse ouverte dans Chrome (900x700 pixels)
+
+compte de preuve (client, mot de passe jetable) : 01a27451-3428-7cdc-ac4f-165a549f2041, 2 commandes
+
+### C. Refuser : retour vers l'application, error=access_denied, aucun accord
+$ curl -si -X POST http://localhost:3112/v1/oauth/authorize (formulaire : client_id=01a27451-3111-77dc-9ea2-ca5776fe9c1c redirect_uri=http://localhost:8765/retour state=etat-23595 scope=orders:read email=preuve-e12-1797247808@example.test password=<mot de passe jetable> decision=deny)
+HTTP/1.1 302 Found
+Location: http://localhost:8765/retour?error=access_denied&state=etat-23595
+accords en base pour ce compte : 0
+
+### D. Autoriser : 302 vers l'application, avec un code et le même state
+$ curl -si -X POST http://localhost:3112/v1/oauth/authorize (formulaire : client_id=01a27451-3111-77dc-9ea2-ca5776fe9c1c redirect_uri=http://localhost:8765/retour state=etat-23595 scope=orders:read email=preuve-e12-1797247808@example.test password=<mot de passe jetable> decision=allow)
+HTTP/1.1 302 Found
+Location: http://localhost:8765/retour?code=<code>&state=etat-23595
+code : <code> (43 caractères) ; en base, seule son empreinte : 1 ligne(s), 0 avec le code en clair
+accord en base : 01a27451-356e-72f7-9267-dfcd104873a6 | Stats Repas (preuve) | orders:read | revoked_at NULL
+
+### E. Le serveur de l'application échange le code : jeton délégué
+$ curl -si -X POST http://localhost:3112/v1/oauth/token -d grant_type=authorization_code -d code=<code> -d redirect_uri=http://localhost:8765/retour -d client_id=01a27451-3111-77dc-9ea2-ca5776fe9c1c -d client_secret=<secret>
+HTTP/1.1 200 OK
+Cache-Control: no-store
+{
+  "access_token": "<jeton>",
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "scope": "orders:read",
+  "user_id": "01a27451-3428-7cdc-ac4f-165a549f2041"
+}
+contenu décodé du jeton :
+{
+  "sub": "01a27451-356e-72f7-9267-dfcd104873a6",
+  "role": "delegate",
+  "scope": "orders:read",
+  "userId": "01a27451-3428-7cdc-ac4f-165a549f2041",
+  "exp - iat (secondes)": 3600
+}
+le même code une seconde fois : HTTP/1.1 400 Bad Request INVALID_GRANT
+  (un code rejoué retire l'accord : on refait D et E pour la suite)
+
+### F. Avec ce jeton, lire les commandes du client : 200
+$ curl -si http://localhost:3112/v1/users/01a27451-3428-7cdc-ac4f-165a549f2041/orders -H Authorization: Bearer <jeton>
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 11:30:08 GMT
+Content-Length: 746
+
+{
+  "data": [
+    {
+      "id": "01a27451-34e4-75e1-8c00-38d49ad84f44",
+      "userId": "01a27451-3428-7cdc-ac4f-165a549f2041",
+      "restaurantId": "01a271df-6860-7e98-9b96-4e4345841ee4",
+      "status": "pending",
+      "items": [
+        {
+          "dishId": "01a271df-6862-703c-bd19-3a9ecc2bd998",
+          "name": "Entrée du jour",
+          "quantity": 1,
+          "unitPriceCents": 740
+        }
+      ],
+      "totalCents": 740,
+      "currency": "EUR",
+      "createdAt": "2026-12-14T11:30:08.740Z"
+    },
+    {
+      "id": "01a27451-34d5-7186-b9e4-a49d26a8e68d",
+      "userId": "01a27451-3428-7cdc-ac4f-165a549f2041",
+      "restaurantId": "01a271df-6860-7e98-9b96-4e4345841ee4",
+      "status": "pending",
+      "items": [
+        {
+          "dishId": "01a271df-6862-703c-bd19-3a9ecc2bd998",
+          "name": "Entrée du jour",
+          "quantity": 1,
+          "unitPriceCents": 740
+        }
+      ],
+      "totalCents": 740,
+      "currency": "EUR",
+      "createdAt": "2026-12-14T11:30:08.725Z"
+    }
+  ],
+  "nextCursor": null
+}
+commandes du compte en base : 2
+
+### G. Avec ce jeton, les commandes d'un autre client : 404
+$ curl -si http://localhost:3112/v1/users/01a271df-6865-727e-9526-664842544388/orders -H Authorization: Bearer <jeton>
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 11:30:08 GMT
+Content-Length: 104
+
+{
+  "error": {
+    "code": "USER_NOT_FOUND",
+    "message": "Aucun utilisateur ne porte cet identifiant.",
+    "details": []
+  }
+}
+
+### H. Avec ce jeton, créer une commande : 403
+$ curl -si -X POST http://localhost:3112/v1/orders -H content-type: application/json -H Authorization: Bearer <jeton> -d {"restaurantId":"01a271df-6860-7e98-9b96-4e4345841ee4","items":[{"dishId":"01a271df-6862-703c-bd19-3a9ecc2bd998","quantity":1}]}
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 11:30:08 GMT
+Content-Length: 92
+
+{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Action réservée au rôle : client.",
+    "details": []
+  }
+}
+commandes en base : 5006 avant, 5006 après
+
+### I. Le client (son propre jeton de compte) liste ses accords
+$ curl -si http://localhost:3112/v1/users/01a27451-3428-7cdc-ac4f-165a549f2041/grants -H Authorization: Bearer <jeton>
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 11:30:08 GMT
+Content-Length: 150
+
+{
+  "data": [
+    {
+      "id": "01a27451-3673-77bb-b5f4-64c0e46d1c07",
+      "appName": "Stats Repas (preuve)",
+      "scope": "orders:read",
+      "createdAt": "2026-12-14T11:30:09.139Z"
+    }
+  ]
+}
+
+### J. Le client (son jeton de compte) retire l'accord du jeton de F : 204
+$ curl -si -X DELETE http://localhost:3112/v1/users/01a27451-3428-7cdc-ac4f-165a549f2041/grants/01a27451-3673-77bb-b5f4-64c0e46d1c07 -H Authorization: Bearer <jeton>
+HTTP/1.1 204 No Content
+(aucun corps)
+accords en base pour ce compte : 01a27451-356e-72f7-9267-dfcd104873a6 revoked_at 2026-12-14 11:30:09 ; 01a27451-3673-77bb-b5f4-64c0e46d1c07 revoked_at 2026-12-14 11:30:09
+
+### K. Le même appel qu'en F, avec le même jeton : 401 TOKEN_REVOKED
+$ curl -si http://localhost:3112/v1/users/01a27451-3428-7cdc-ac4f-165a549f2041/orders -H Authorization: Bearer <jeton>
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 11:30:08 GMT
+Content-Length: 142
+
+{
+  "error": {
+    "code": "TOKEN_REVOKED",
+    "message": "Le client a retiré son accord à cette application : ce jeton n'est plus valable.",
+    "details": []
+  }
+}
+le compte du client, lui, continue : GET /v1/orders -> 200

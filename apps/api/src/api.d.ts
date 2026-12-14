@@ -258,6 +258,165 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/{id}/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lister les commandes d'un client (application autorisée, lecture seule)
+         * @description Réservé au jeton délégué de portée `orders:read` (2.6.0), obtenu par
+         *     `POST /v1/oauth/token` après l'accord du client. Un compte ou un
+         *     partenaire reçoit 403. Le client est celui du jeton (`user_id` de la
+         *     réponse de `POST /v1/oauth/token`) : un autre `{id}` donne 404
+         *     `USER_NOT_FOUND`, la même réponse que pour un compte qui n'existe pas.
+         *     Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+         *     Un jeton dont l'accord a été retiré par le client reçoit 401
+         *     `TOKEN_REVOKED`.
+         */
+        get: operations["listDelegatedOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lister les applications que le client a autorisées
+         * @description Les accords ACTIFS du client (2.6.0) : application, portée, date, du
+         *     plus récent au plus ancien, 100 au plus. Un accord retiré n'apparaît
+         *     plus. Ses propres accords seulement : l'`{id}` d'un autre donne 404
+         *     `USER_NOT_FOUND`, comme un compte inexistant.
+         */
+        get: operations["listGrants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{id}/grants/{grantId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Retirer son accord à une application
+         * @description Retire l'accord (2.6.0) : les jetons délégués émis pour lui sont
+         *     refusés dès la requête suivante (401 `TOKEN_REVOKED`). Les autres
+         *     accords du client ne changent pas. Rejouer la requête répond encore
+         *     204, la date du premier retrait est gardée. L'accord d'un autre client,
+         *     ou un accord inconnu, donne 404 `GRANT_NOT_FOUND` ; l'`{id}` d'un autre
+         *     donne 404 `USER_NOT_FOUND`.
+         */
+        delete: operations["revokeGrant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/oauth/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Page d'autorisation (« Cette application souhaite lire vos commandes »)
+         * @description Page HTML servie au navigateur du client (2.6.0). L'application
+         *     tierce y envoie le client avec son `client_id`, son adresse de retour
+         *     (`redirect_uri`, identique au caractère près à celle enregistrée) et un
+         *     `state` qu'elle vérifiera au retour. Application inconnue ou
+         *     désactivée, ou adresse de retour différente : page d'erreur 400 SANS redirection (sinon
+         *     n'importe qui pourrait se servir de Miamzy pour rediriger vers un site
+         *     piégé). Sinon : la page « <application> souhaite lire vos commandes »,
+         *     avec e-mail, mot de passe et deux boutons, Refuser et Autoriser. La
+         *     page n'exécute aucun script ; elle est servie avec une
+         *     `Content-Security-Policy` stricte, `X-Frame-Options: DENY` et
+         *     `Cache-Control: no-store`.
+         */
+        get: operations["showConsentPage"];
+        put?: never;
+        /**
+         * Refuser ou autoriser l'application (formulaire de la page)
+         * @description Reçoit le formulaire de la page (2.6.0). L'application et l'adresse
+         *     de retour sont revérifiées (400 sans redirection sinon).
+         *     - Refuser : 302 vers `redirect_uri?error=access_denied&state=…`.
+         *     - Autoriser : l'e-mail et le mot de passe sont vérifiés avec les
+         *       compteurs anti force brute de `POST /v1/tokens` (2.2.0), partagés
+         *       avec elle. Mauvais identifiants : la page revient en 401 avec un
+         *       message générique, sans redirection. Compte bloqué : 429 avec
+         *       `Retry-After`. Seul un compte `client` peut autoriser (403 sinon,
+         *       aucun accord). Sinon : un accord est créé, avec un code à usage
+         *       unique valable 60 secondes, et 302 vers
+         *       `redirect_uri?code=…&state=…`.
+         */
+        post: operations["submitConsent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/oauth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Échanger un code d'autorisation contre un jeton délégué
+         * @description Appelée par le SERVEUR de l'application tierce (2.6.0), jamais par le
+         *     navigateur : elle s'authentifie avec son `client_secret`. Formulaire
+         *     `application/x-www-form-urlencoded` et champs en snake_case, comme
+         *     dans la RFC 6749 (section 4.1.3), pour qu'une bibliothèque OAuth
+         *     ordinaire puisse l'appeler.
+         *     Deux façons de s'authentifier (RFC 6749, section 2.3.1), une seule à
+         *     la fois : l'en-tête `Authorization: Basic base64(client_id:client_secret)`,
+         *     chaque valeur encodée pour une URL (`application/x-www-form-urlencoded`)
+         *     avant le base64, ou les champs `client_id` et `client_secret` du
+         *     formulaire. Les deux à la fois, aucune des deux, un seul des deux
+         *     champs, ou un en-tête Basic illisible : 400 `INVALID_CLIENT`.
+         *     L'en-tête n'est pas un schéma de sécurité du contrat : l'opération
+         *     reste publique (`security: []`) pour le jeton Bearer.
+         *     Application inconnue, désactivée ou secret faux : 400
+         *     `INVALID_CLIENT`, le code n'est pas consommé. Code inconnu, expiré (60 secondes), déjà utilisé,
+         *     émis pour une autre application, accord retiré, ou `redirect_uri`
+         *     différente : 400 `INVALID_GRANT`. Un code présenté une seconde fois
+         *     retire aussi l'accord (RFC 6749, section 4.1.2) : le jeton déjà émis
+         *     avec lui est refusé.
+         *     Les erreurs gardent le format du projet (`Error`), pas celui de la
+         *     RFC (`{"error": "invalid_grant"}`).
+         */
+        post: operations["exchangeAuthorizationCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -408,6 +567,58 @@ export interface components {
         FirstName: string;
         /** @description Numéro au format international E.164 (ex. `+33611223344`). */
         Phone: string;
+        /** @description Document HTML complet (2.6.0). Tout texte inséré (nom de l'application, e-mail saisi, `state`) est échappé. */
+        HtmlPage: string;
+        RedirectUri: string;
+        OAuthState: string;
+        /** @enum {string} */
+        OAuthScope: "orders:read";
+        /** @description Formulaire de la page d'autorisation (2.6.0). Les champs cachés reprennent la demande ; `decision` est le bouton pressé. Avec `deny`, l'e-mail et le mot de passe ne sont pas lus (un navigateur les envoie vides). */
+        ConsentForm: {
+            /** Format: uuid */
+            client_id: string;
+            redirect_uri: components["schemas"]["RedirectUri"];
+            state: components["schemas"]["OAuthState"];
+            scope: components["schemas"]["OAuthScope"];
+            /** @enum {string} */
+            decision: "allow" | "deny";
+            email?: string;
+            password?: string;
+        };
+        /** @description Échange d'un code (RFC 6749, 4.1.3), noms de champs de la RFC. `client_id` et `client_secret` vont ensemble, et seulement si l'application ne s'authentifie pas par `Authorization: Basic`. */
+        OAuthTokenRequest: {
+            /** @enum {string} */
+            grant_type: "authorization_code";
+            code: string;
+            redirect_uri: components["schemas"]["RedirectUri"];
+            /** Format: uuid */
+            client_id?: string;
+            client_secret?: string;
+        };
+        /** @description Réponse de la RFC 6749 (5.1), noms de champs de la RFC, plus `user_id` (le client qui a donné son accord, à mettre dans `GET /v1/users/{id}/orders`). */
+        OAuthToken: {
+            /** @description JWT à envoyer dans `Authorization: Bearer <jeton>`. */
+            access_token: string;
+            /** @enum {string} */
+            token_type: "Bearer";
+            /** @description Durée de validité, en secondes (1 heure au plus). */
+            expires_in: number;
+            scope: components["schemas"]["OAuthScope"];
+            /** Format: uuid */
+            user_id: string;
+        };
+        /** @description Un accord donné par le client à une application (2.6.0). */
+        Grant: {
+            /** Format: uuid */
+            id: string;
+            /** @description Nom de l'application, tel qu'enregistré. */
+            appName: string;
+            scope: components["schemas"]["OAuthScope"];
+            createdAt: components["schemas"]["Timestamp"];
+        };
+        GrantList: {
+            data: components["schemas"]["Grant"][];
+        };
         ErrorDetail: {
             /** @description Champ ou paramètre en cause (ex. `items`, `limit`). */
             field: string;
@@ -451,7 +662,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé), expiré ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ; `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
+        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé), expiré ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ; `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré, ou (2.6.0) à une application que le client a retiré son accord ou qu'elle a été désactivée ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
         Unauthorized: {
             headers: {
                 [name: string]: unknown;
@@ -487,7 +698,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Ressource inconnue (commande, restaurant, plat ou utilisateur), ou ressource d'un autre (même réponse). */
+        /** @description Ressource inconnue (commande, restaurant, plat, utilisateur ou accord), ou ressource d'un autre (même réponse). */
         NotFound: {
             headers: {
                 [name: string]: unknown;
@@ -569,6 +780,16 @@ export interface components {
     };
     parameters: {
         IdPath: string;
+        /** @description Identifiant de l'accord (champ `id` de `GET /v1/users/{id}/grants`). */
+        GrantIdPath: string;
+        /** @description Identifiant de l'application, donné à son enregistrement. */
+        OAuthClientId: string;
+        /** @description Adresse de retour de l'application. Doit être identique, au caractère près, à celle enregistrée : aucune autre n'est jamais suivie. */
+        OAuthRedirectUri: components["schemas"]["RedirectUri"];
+        /** @description Valeur choisie par l'application, renvoyée telle quelle au retour : elle vérifie ainsi que le retour répond à SA demande (RFC 6749, 10.12). */
+        OAuthState: components["schemas"]["OAuthState"];
+        /** @description Portée demandée. Seule `orders:read` existe. */
+        OAuthScope: components["schemas"]["OAuthScope"];
         /** @description Taille de page. Défaut 20, maximum 100 (au-delà : 400). */
         Limit: number;
         /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
@@ -992,6 +1213,243 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listDelegatedOrders: {
+        parameters: {
+            query?: {
+                /** @description Taille de page. Défaut 20, maximum 100 (au-delà : 400). */
+                limit?: components["parameters"]["Limit"];
+                /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Une page des commandes du client qui a donné son accord. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listGrants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Les accords actifs du client. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    revokeGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+                /** @description Identifiant de l'accord (champ `id` de `GET /v1/users/{id}/grants`). */
+                grantId: components["parameters"]["GrantIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accord retiré (ou déjà retiré). Aucun corps. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    showConsentPage: {
+        parameters: {
+            query: {
+                /** @description Identifiant de l'application, donné à son enregistrement. */
+                client_id: components["parameters"]["OAuthClientId"];
+                /** @description Adresse de retour de l'application. Doit être identique, au caractère près, à celle enregistrée : aucune autre n'est jamais suivie. */
+                redirect_uri: components["parameters"]["OAuthRedirectUri"];
+                /** @description Valeur choisie par l'application, renvoyée telle quelle au retour : elle vérifie ainsi que le retour répond à SA demande (RFC 6749, 10.12). */
+                state: components["parameters"]["OAuthState"];
+                /** @description Portée demandée. Seule `orders:read` existe. */
+                scope: components["parameters"]["OAuthScope"];
+                /** @description Toujours `code` (flux « code d'autorisation »). Facultatif. */
+                response_type?: "code";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description La page d'autorisation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["HtmlPage"];
+                };
+            };
+            /** @description Application inconnue ou désactivée, ou adresse de retour non enregistrée : page d'erreur, sans redirection. Paramètre absent ou invalide : erreur JSON (`INVALID_PARAMETER`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["HtmlPage"];
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    submitConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["ConsentForm"];
+            };
+        };
+        responses: {
+            /** @description Retour vers l'application : `?code=…&state=…` (accord donné) ou `?error=access_denied&state=…` (refus). Aucun corps. */
+            302: {
+                headers: {
+                    /** @description Adresse de retour enregistrée, complétée. */
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Application inconnue ou désactivée, ou adresse de retour différente : page d'erreur, sans redirection. Formulaire illisible : erreur JSON (`INVALID_FORM`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["HtmlPage"];
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description E-mail ou mot de passe incorrect : la page revient avec un message générique (le même, que le compte existe ou non). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["HtmlPage"];
+                };
+            };
+            /** @description Le compte n'est pas un compte client : aucun accord n'est créé. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["HtmlPage"];
+                };
+            };
+            422: components["responses"]["UnprocessableEntity"];
+            /** @description Trop d'échecs de connexion sur ce compte ou depuis cette adresse IP (page, avec `Retry-After`), ou limite globale de requêtes (JSON). */
+            429: {
+                headers: {
+                    /** @description Secondes à attendre avant de réessayer. */
+                    "Retry-After": number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["HtmlPage"];
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    exchangeAuthorizationCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["OAuthTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Jeton délégué émis. Réponse servie avec `Cache-Control: no-store`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthToken"];
+                };
+            };
+            /** @description `INVALID_CLIENT` (application inconnue ou désactivée, secret faux, authentification absente, double ou illisible), `INVALID_GRANT` (code refusé) ou `INVALID_FORM` (formulaire illisible). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "INVALID_GRANT",
+                     *         "message": "Ce code d'autorisation n'est pas valable : inconnu, expiré ou déjà utilisé.",
+                     *         "details": []
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
         };
     };

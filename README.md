@@ -50,6 +50,24 @@ bun run partner:issue "Stats Resto" <restaurantId>   # affiche partnerId et le j
 bun run partner:revoke <partnerId>                   # le jeton est refusé (401) dès la requête suivante
 ```
 
+### Écran d'autorisation (bonus, D41 et D42)
+
+Une application tierce lit les commandes d'un client **avec son accord**, sans jamais voir son mot de passe (OAuth 2 simplifié, flux « code d'autorisation »). L'application est enregistrée par un script local :
+
+```bash
+bun run oauth:register "Mon appli" http://localhost:4000/retour   # affiche client_id et client_secret, une seule fois
+```
+
+1. L'application envoie le client sur `GET /v1/oauth/authorize?client_id=…&redirect_uri=…&state=…&scope=orders:read` : page « Mon appli souhaite lire vos commandes », avec e-mail, mot de passe, **Refuser** / **Autoriser**.
+2. Refuser renvoie vers `redirect_uri?error=access_denied&state=…` ; Autoriser vers `redirect_uri?code=…&state=…` (code à usage unique, 60 s).
+3. L'application échange le code contre un jeton d'une heure : `POST /v1/oauth/token` (formulaire, avec son `client_secret`).
+4. Ce jeton ne lit que les commandes de ce client : `GET /v1/users/{id}/orders`. Tout le reste : 403.
+5. Le client liste ses accords (`GET /v1/users/{id}/grants`) et en retire un (`DELETE /v1/users/{id}/grants/{grantId}`) : le jeton est refusé (401 `TOKEN_REVOKED`) dès la requête suivante.
+
+- **Un accord par application** : autoriser deux fois la même application réutilise l'accord actif ; un seul retrait coupe tous ses jetons.
+- L'échange accepte aussi `Authorization: Basic base64(client_id:client_secret)` (valeurs encodées pour une URL avant le base64), à la place des deux champs du formulaire, jamais les deux.
+- `bun run oauth:revoke <client_id>` désactive une application : sa page, son échange de code et tous ses jetons sont refusés dès la requête suivante.
+
 ## Routes
 
 | Route | Ouverte à |
@@ -65,6 +83,10 @@ bun run partner:revoke <partnerId>                   # le jeton est refusé (401
 | `GET /v1/restaurants?q=` | client, livreur, admin |
 | `GET /v1/users/{id}`, `PATCH /v1/users/{id}` | soi-même seulement |
 | `GET /v1/restaurants/{id}/orders` | partenaire de ce restaurant |
+| `GET`, `POST /v1/oauth/authorize` | tous (page d'autorisation) |
+| `POST /v1/oauth/token` | application enregistrée (`client_secret`) |
+| `GET /v1/users/{id}/orders` | application autorisée par ce client |
+| `GET /v1/users/{id}/grants`, `DELETE /v1/users/{id}/grants/{grantId}` | le client lui-même |
 
 Paramètres, erreurs et exemples : [`contracts/openapi.yaml`](contracts/openapi.yaml). Une route oubliée dans le contrat est refusée, pas ouverte. Toutes les erreurs ont la même forme (`error.code`, `error.message`, `error.details`).
 
@@ -107,7 +129,7 @@ Aucun secret n'est dans le dépôt ([`DECISIONS.md`](DECISIONS.md) D35 et D36). 
 ## Limites connues
 
 - La limitation de débit et le compteur anti force brute sont en mémoire d'un seul serveur : ils repartent de zéro au redémarrage.
-- Un jeton d'accès ne se révoque pas avant son expiration (15 minutes) ; seul le jeton partenaire est révocable.
+- Un jeton d'accès ne se révoque pas avant son expiration (15 minutes) ; seuls le jeton partenaire et le jeton d'une application autorisée sont révocables.
 - Le paiement est simulé.
 
 ## Dépannage

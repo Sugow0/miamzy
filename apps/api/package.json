@@ -14,7 +14,9 @@
     "db:status": "bun --env-file=../../.env prisma migrate status",
     "db:drift": "bun --env-file=../../.env prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code",
     "partner:issue": "bun --env-file=../../.env scripts/partner-issue.ts",
-    "partner:revoke": "bun --env-file=../../.env scripts/partner-revoke.ts"
+    "partner:revoke": "bun --env-file=../../.env scripts/partner-revoke.ts",
+    "oauth:register": "bun --env-file=../../.env scripts/oauth-register.ts",
+    "oauth:revoke": "bun --env-file=../../.env scripts/oauth-revoke.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

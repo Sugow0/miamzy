@@ -4,6 +4,7 @@ import {
   allowedRoles,
   allowedScopes,
   checkResponse,
+  checkResponseMediaType,
   isPublicOperation,
   validateBody,
   validateParameters,
@@ -147,17 +148,61 @@ export async function readBody<T>(
   return raw as T;
 }
 
+const invalidForm = (message: string) =>
+  new ApiError(400, "INVALID_FORM", message);
+
+/**
+ * Lit un formulaire `application/x-www-form-urlencoded` (2.6.0 : page
+ * d'autorisation, échange de code OAuth) puis le valide contre le contrat (422),
+ * comme readBody() pour un JSON. 400 si ce n'est pas un formulaire, ou si un champ
+ * est répété : la RFC 6749 l'interdit, et on ne choisit pas en silence lequel garder.
+ */
+export async function readForm<T>(
+  c: Context<Env>,
+  operationId: string,
+): Promise<T> {
+  const type = c.req.header("content-type") ?? "";
+  if (!/^application\/x-www-form-urlencoded\s*(;|$)/i.test(type)) {
+    throw invalidForm(
+      "Le corps doit être un formulaire (application/x-www-form-urlencoded).",
+    );
+  }
+  // Une Map, puis Object.fromEntries : un champ nommé `__proto__` reste un champ
+  // ordinaire (refusé ensuite par le contrat), il ne touche pas au prototype.
+  const fields = new Map<string, string>();
+  for (const [name, value] of new URLSearchParams(await c.req.text())) {
+    if (fields.has(name)) {
+      throw invalidForm(`Le champ ${name} est envoyé plusieurs fois.`);
+    }
+    fields.set(name, value);
+  }
+  const form = Object.fromEntries(fields);
+  validateBody(operationId, form);
+  return form as T;
+}
+
+/** Type de média d'une réponse (`text/html`), sans ses paramètres (`; charset=…`). */
+function mediaTypeOf(res: Response): string | null {
+  const type = res.headers.get("content-type");
+  return type ? (type.split(";")[0] ?? "").trim().toLowerCase() : null;
+}
+
 /**
  * Garde-fou de développement et de test (VALIDATE_RESPONSES=true) :
- * toute réponse qui s'écarte du contrat devient une 500 explicite.
+ * toute réponse qui s'écarte du contrat devient une 500 explicite. Le statut et
+ * le type de média sont contrôlés pour toute réponse (une page HTML comprise,
+ * 2.6.0) ; le corps, pour une réponse JSON.
  */
 export const contractGuard: MiddlewareHandler<Env> = async (c, next) => {
   await next();
   const operationId = c.get("operationId");
   if (!operationId) return;
-  if (!c.res.headers.get("content-type")?.includes("json")) return;
-  const body = await c.res.clone().json();
-  const problems = checkResponse(operationId, c.res.status, body);
+  const mediaType = mediaTypeOf(c.res);
+  const problems =
+    checkResponseMediaType(operationId, c.res.status, mediaType) ??
+    (mediaType === "application/json"
+      ? checkResponse(operationId, c.res.status, await c.res.clone().json())
+      : null);
   if (problems) {
     c.res = new Response(
       JSON.stringify(

@@ -19,7 +19,9 @@
     "db:status": "bun run --filter @miamzy/api db:status",
     "gen:types": "bun run --filter @miamzy/api gen:types",
     "partner:issue": "cd apps/api && bun run partner:issue",
-    "partner:revoke": "cd apps/api && bun run partner:revoke"
+    "partner:revoke": "cd apps/api && bun run partner:revoke",
+    "oauth:register": "cd apps/api && bun run oauth:register",
+    "oauth:revoke": "cd apps/api && bun run oauth:revoke"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8"

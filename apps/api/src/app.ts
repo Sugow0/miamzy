@@ -4,6 +4,7 @@ import { type AuthConfig, authenticate } from "./auth";
 import { ApiError, errorBody } from "./errors";
 import { contractGuard, type Env, undeclaredRouteGuard } from "./http";
 import { createLoginGuard, type LoginGuardConfig } from "./login-guard";
+import { grantIsActive } from "./oauth";
 import { partnerIsActive } from "./partners";
 import {
   createRateLimiter,
@@ -11,6 +12,9 @@ import {
   rateLimit,
 } from "./rate-limit";
 import { adminRoutes } from "./routes/admin";
+import { delegatedOrdersRoutes } from "./routes/delegated-orders";
+import { grantsRoutes } from "./routes/grants";
+import { oauthRoutes } from "./routes/oauth";
 import { ordersRoutes } from "./routes/orders";
 import { partnerOrdersRoutes } from "./routes/partner-orders";
 import { paymentsRoutes } from "./routes/payments";
@@ -48,23 +52,30 @@ export function createApp(sql: SQL, options: AppOptions) {
   // route privée. Une route sans déclaration ne renvoie jamais de succès.
   app.use(undeclaredRouteGuard);
   app.use(
-    authenticate(options.auth, (partnerId) => partnerIsActive(sql, partnerId)),
+    authenticate(options.auth, {
+      partnerIsActive: (partnerId) => partnerIsActive(sql, partnerId),
+      grantIsActive: (grantId, userId) => grantIsActive(sql, grantId, userId),
+    }),
   );
 
   app.route("/v1/orders", ordersRoutes(sql));
   app.route("/v1/orders", paymentsRoutes(sql));
   app.route("/v1/users", usersRoutes(sql));
+  app.route("/v1/users", delegatedOrdersRoutes(sql));
+  app.route("/v1/users", grantsRoutes(sql));
   app.route("/v1/admin", adminRoutes(sql));
   app.route("/v1/restaurants", restaurantsRoutes(sql));
   app.route("/v1/restaurants", partnerOrdersRoutes(sql));
+  // UN seul garde anti force brute pour les deux portes qui vérifient un mot de
+  // passe (connexion, page d'autorisation, D41) : leurs échecs s'additionnent.
+  const loginGuard = createLoginGuard(options.loginGuard);
   app.route(
     "/v1/tokens",
-    tokensRoutes(
-      sql,
-      options.auth,
-      createLoginGuard(options.loginGuard),
-      limit.trustProxy,
-    ),
+    tokensRoutes(sql, options.auth, loginGuard, limit.trustProxy),
+  );
+  app.route(
+    "/v1/oauth",
+    oauthRoutes(sql, options.auth, loginGuard, limit.trustProxy),
   );
 
   app.notFound((c) =>

@@ -61,3 +61,8 @@ section etape-10/captures.txt "F. " "F1. " | render 10 3
 # Étape 11 : « la sortie de la commande de test » : la commande unique, puis les attaques une par une.
 section etape-11/captures.txt "A. " | render 11 1
 section etape-11/captures.txt "B. " | render 11 2
+# Étape 12 (bonus) : « trois captures du parcours ». capture-1.png est la page elle-même,
+# rendue par Chrome dans capturer.sh ; puis refuser et autoriser, l'accès limité, le retrait.
+section etape-12/captures.txt "C. " "D. " "E. " | render 12 2
+section etape-12/captures.txt "F. " "G. " "H. " | render 12 3
+section etape-12/captures.txt "I. " "J. " "K. " | render 12 4
