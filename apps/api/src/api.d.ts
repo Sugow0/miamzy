@@ -137,6 +137,10 @@ export interface paths {
          *     Mauvais identifiants : 401 `INVALID_CREDENTIALS`, même corps que le
          *     compte existe ou non. À l'expiration : 401 `TOKEN_EXPIRED`, on se
          *     reconnecte (pas de jeton de rafraîchissement).
+         *     Anti force brute (2.2.0) : les échecs sont comptés par compte (e-mail,
+         *     qu'il existe ou non) et par adresse IP. 5 échecs sur un compte ou 20
+         *     depuis une IP en 15 minutes bloquent la connexion 15 minutes : 429
+         *     `LOGIN_LOCKED` avec `Retry-After`, même avec le bon mot de passe.
          */
         post: operations["createToken"];
         delete?: never;
@@ -708,7 +712,26 @@ export interface operations {
                 };
             };
             422: components["responses"]["UnprocessableEntity"];
-            429: components["responses"]["TooManyRequests"];
+            /** @description Trop d'échecs de connexion (`LOGIN_LOCKED`, sur ce compte ou depuis cette adresse IP), ou limite globale de requêtes (`RATE_LIMITED`). */
+            429: {
+                headers: {
+                    /** @description Secondes à attendre avant de réessayer. */
+                    "Retry-After": number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "LOGIN_LOCKED",
+                     *         "message": "Trop d'échecs de connexion. Réessayez dans 900 secondes.",
+                     *         "details": []
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     createUser: {

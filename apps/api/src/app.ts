@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { type AuthConfig, authenticate } from "./auth";
 import { ApiError, errorBody } from "./errors";
 import { contractGuard, type Env, undeclaredRouteGuard } from "./http";
+import { createLoginGuard, type LoginGuardConfig } from "./login-guard";
 import {
   createRateLimiter,
   type RateLimitConfig,
@@ -22,6 +23,8 @@ const positive = (value: string | undefined, fallback: number) => {
 export type AppOptions = {
   auth: AuthConfig;
   rateLimit?: Partial<RateLimitConfig>;
+  /** Anti force brute de la connexion (D27). Les tests injectent une horloge. */
+  loginGuard?: Partial<LoginGuardConfig>;
 };
 
 export function createApp(sql: SQL, options: AppOptions) {
@@ -47,7 +50,15 @@ export function createApp(sql: SQL, options: AppOptions) {
   app.route("/v1/orders", paymentsRoutes(sql));
   app.route("/v1/users", usersRoutes(sql));
   app.route("/v1/admin", adminRoutes(sql));
-  app.route("/v1/tokens", tokensRoutes(sql, options.auth));
+  app.route(
+    "/v1/tokens",
+    tokensRoutes(
+      sql,
+      options.auth,
+      createLoginGuard(options.loginGuard),
+      limit.trustProxy,
+    ),
+  );
 
   app.notFound((c) =>
     c.json(errorBody("ROUTE_NOT_FOUND", "Cette route n'existe pas."), 404),

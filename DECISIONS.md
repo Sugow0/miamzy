@@ -743,3 +743,92 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 - Le livreur ne peut pas annuler une livraison marquée par erreur.
 
 **Preuve de l'étape 5** (`preuves/bloc2/etape-5/`, base fraîchement seedée) : `GET /v1/admin/orders` avec l'admin → 200, 100 commandes de 100 clients différents sur la première page (contre 25 commandes d'un seul client pour `client1` sur `GET /v1/orders`) ; avec un client → 403 `FORBIDDEN` ; sans jeton → 401. Sur une commande de `client1` livrée par le livreur de démo : le client → 403 et statut toujours `paid` ; le livreur → 200 et `delivered` en base ; une seconde fois → 409. **Erreur corrigée :** la première capture annonçait « appartenant à client1 » sans que la requête le garantisse (le livreur livre 1 000 commandes de clients variés) ; la requête filtre maintenant le client et le livreur, et la ligne affiche les deux, lus en base.
+
+## D27 – Combien d'essais, quel délai de blocage (bloc 2, étape 6)
+**Question de l'énoncé : combien d'essais, et quel délai de blocage ?**
+
+**Choix (groupe) :** **5 échecs** sur un même compte en **15 minutes** bloquent la connexion à ce compte pendant **15 minutes**.
+- Le 6e appel reçoit **429 `LOGIN_LOCKED`** avec `Retry-After` (secondes restantes : 900 juste après le blocage, 300 dix minutes plus tard).
+- **Pendant le blocage, même le bon mot de passe est refusé.** Le contrôle se fait **avant** la vérification du mot de passe (`guard.attempt(account, ip)` dans `src/routes/tokens.ts`, qui contrôle le blocage puis compte l'essai d'avance, avant tout `await` : voir la revue ci-dessous) : sinon une réponse 201 au milieu des 429 dirait à l'attaquant qu'il a trouvé.
+- Une connexion réussie remet le compteur du compte à zéro. À la fin d'un blocage, le compte a de nouveau 5 essais.
+- Fenêtre fixe qui commence au premier échec (`src/login-guard.ts`) : 4 échecs puis un 5e 16 minutes plus tard ne bloquent pas. Proposition de l'agent, le groupe avait fixé le seuil et la durée, pas la façon de compter. **Limite (relevée en revue) :** à cheval sur deux fenêtres, 4 échecs en fin de fenêtre puis 4 au début de la suivante passent : 8 essais en quelques minutes au pire, au lieu de 5. Une fenêtre glissante (garder la date de chaque échec) l'éviterait ; écartée pour rester simple, le plafond réel reste de l'ordre de 10 essais par quart d'heure.
+- **Clé du compte : l'e-mail tapé, qu'il existe ou non.** Un e-mail inconnu se bloque comme un vrai : sinon, « bloqué après 5 essais » contre « jamais bloqué » révélerait quels comptes existent (même raison que le corps identique en D18).
+- **Journal :** chaque échec écrit une ligne `[connexion] échec compte=<id ou inconnu> réseau=<IP tronquée> échecs compte=n/5, échecs ip=m/20`, avec `-> compte bloqué` ou `-> ip bloquée` au seuil. Ni le mot de passe tenté, ni l'e-mail tapé (un utilisateur tape parfois son mot de passe dans le champ e-mail), ni l'IP complète : elle est tronquée au réseau (/24 en IPv4, /48 en IPv6), parce que la règle du projet interdit les données personnelles dans les journaux. L'id du compte et le réseau suffisent pour enquêter. Proposition de l'agent, à valider par le groupe.
+
+**Parce que :**
+- 5 essais suffisent à un humain qui se trompe (faute de frappe, majuscule) ; un attaquant ne teste plus que 5 mots de passe par quart d'heure, soit 480 par jour et par compte, contre des millions sans limite.
+- 15 minutes : assez long pour rendre une liste de mots de passe inutilisable, assez court pour qu'un vrai utilisateur bloqué attende plutôt que d'appeler le support.
+
+**Écarté :**
+- Blocage définitif jusqu'à intervention d'un admin : un attaquant bloquerait n'importe quel compte pour toujours avec 5 requêtes.
+- Délai croissant (1 s, 2 s, 4 s…) : plus fin, mais plus difficile à expliquer et à tester ; le blocage fixe répond à l'énoncé.
+- Un CAPTCHA après 3 échecs : il faudrait un front et un service tiers.
+
+**Vérifié** (`test/brute-force.test.ts`, 7 tests, horloge injectée : aucun test n'attend 15 vraies minutes) : 5 × 401 puis 429 `LOGIN_LOCKED` et `Retry-After: 900` ; bon mot de passe 10 min plus tard → 429, `Retry-After: 300`, aucun jeton ; 15 min plus tard → 201 ; une réussite remet le compteur à zéro ; des échecs étalés sur plus de 15 minutes ne bloquent pas ; un e-mail inconnu se bloque pareil ; 5 lignes de journal, la 5e « échecs=5/5 -> compte bloqué », aucune ne contient le mot de passe ni l'e-mail tapés.
+
+**Sabotage** (sur une copie de sauvegarde) : retirer le contrôle du blocage (alors `guard.assertAllowed(account)`, aujourd'hui dans `guard.attempt`). Résultat : exactement 3 tests rouges, ceux qui attendent le 429 (le 6e appel, le bon mot de passe pendant le blocage, l'e-mail inconnu). Les autres restent verts : le compteur continue de compter, seul le refus a disparu.
+
+**Limites assumées :**
+- **Déni de service ciblé :** n'importe qui peut bloquer le compte d'un autre 15 minutes avec 5 mauvais mots de passe. C'est le prix d'un blocage par compte ; le blocage reste court, et le journal montre d'où viennent les essais.
+- Compteurs en mémoire du processus, comme le limiteur (D10) : un redémarrage les remet à zéro, et plusieurs serveurs ont chacun les leurs. En production : Redis, ou une table.
+- La mémoire est bornée à 100 000 comptes suivis : au-delà, les plus anciens sont oubliés. Un attaquant qui essaie 100 000 e-mails différents peut faire oublier le compteur d'un compte. La limite par IP (D28) rend cela coûteux.
+- L'adresse IP est une donnée personnelle (RGPD) : le journal n'en garde que le réseau tronqué ; les compteurs, en mémoire, gardent l'adresse complète le temps de la fenêtre.
+
+**Revue de code de la PR #19 (corrections avant fusion) :**
+- **Des requêtes parallèles passaient toutes** : le blocage était contrôlé avant deux `await` (lecture SQL, Argon2) et l'échec compté après ; 500 requêtes simultanées voyaient toutes un compteur vide. `guard.attempt` contrôle et compte l'essai **dans le même tour de boucle**, avant le premier `await` ; une réussite rend ensuite le point pris à l'IP (`undo`) et remet le compte à zéro. Testé : 20 essais en parallèle → exactement 5 × 401 et 15 × 429. Sabotage : remettre une attente entre le contrôle et le comptage fait échouer exactement ce test.
+- **`X-Forwarded-For` contournable et journal falsifiable** : voir D28 (dernière entrée, IP valide seulement). Testé ; sabotage : relire la première entrée fait échouer exactement le test « X-Forwarded-For forgé ».
+- **Un échec tardif pouvait lever un blocage** quand la fenêtre de comptage repartait (si le blocage dure plus que la fenêtre) : le blocage en cours est conservé. Testé sur le compteur seul (blocage de 30 min, fenêtre de 15).
+- **IP complète dans le journal** contraire à la règle du projet : tronquée au réseau (`truncateIp`, testé).
+
+## D28 – Compter par compte, par IP, ou les deux (bloc 2, étape 6)
+**Question de l'énoncé : comptez-vous les échecs par compte, par adresse IP, ou les deux ?**
+
+**Choix (groupe) :** **les deux**, chacun arrête une attaque que l'autre laisse passer.
+
+| Compteur | Seuil | Attaque arrêtée | Ce qu'il ne voit pas |
+|---|---|---|---|
+| par compte (e-mail tapé) | 5 échecs / 15 min | **force brute** : beaucoup de mots de passe sur **un** compte, même depuis 1 000 IP différentes (réseau de machines infectées) | 4 essais sur chacun de 10 000 comptes |
+| par IP | 20 échecs / 15 min, tous comptes confondus | **pulvérisation** : un mot de passe courant (`motdepasse123`) essayé sur **beaucoup** de comptes, moins de 5 fois chacun | un attaquant qui change d'IP à chaque essai |
+
+- Un appel est refusé si le compte **ou** l'IP est bloqué ; `Retry-After` donne la plus longue des deux attentes.
+- Une connexion réussie remet à zéro le compteur du **compte**, pas celui de l'**IP** : sinon un attaquant intercalerait une connexion à son propre compte toutes les 19 tentatives pour ne jamais être bloqué.
+- L'IP est lue comme pour le limiteur du TP 1 (`clientKey`, D10) : `X-Forwarded-For` seulement si `TRUST_PROXY=true`, sinon l'adresse de la connexion. **Corrigé en revue :** la première version prenait la **première** entrée de l'en-tête, celle que le client écrit lui-même ; un proxy courant (nginx `$proxy_add_x_forwarded_for`) **ajoute** l'IP réelle à la fin au lieu de remplacer l'en-tête, donc l'attaquant s'inventait une IP neuve à chaque essai. On prend maintenant la **dernière** entrée (ajoutée par notre proxy), et seulement si c'est une IP valide (`isIP`) : du texte à la place d'une IP ne peut plus falsifier le journal ni créer une clé neuve. Cela vaut aussi pour le limiteur du TP 1, qui utilise la même fonction. Hypothèse : un seul proxy de confiance devant l'API.
+- Seuil IP plus haut (20) : plusieurs personnes peuvent partager une IP (wifi d'un campus, d'une entreprise), et chacune a droit à ses fautes de frappe.
+
+**Écarté :**
+- Par compte seulement : laisse passer la pulvérisation, l'attaque la plus courante sur les sites grand public.
+- Par IP seulement : un réseau de machines infectées a des milliers d'IP, et un campus derrière une seule IP serait bloqué pour une personne.
+- Par couple (compte, IP) : l'attaquant change d'IP et repart à zéro sur le même compte.
+
+**Vérifié** (`test/brute-force.test.ts`, 4 tests de plus, 101 au total) : 20 échecs depuis une IP sur 20 comptes différents → le 21e appel est refusé (429, `Retry-After: 900`) **même sur le bon compte avec le bon mot de passe** ; une autre IP n'est pas touchée ; 5 échecs sur un compte depuis 5 IP différentes → le compte est bloqué pour une 6e IP ; se connecter à son propre compte au 19e échec ne remet pas le compteur de l'IP à zéro.
+
+**Sabotage** (sur une copie de sauvegarde) : ignorer le blocage par IP (alors dans `assertAllowed`, aujourd'hui dans `attempt`). Résultat : exactement 2 tests rouges, « le 21e appel est bloqué » et « ne remet pas le compteur de l'IP à zéro ». Les 2 autres tests de la section restent verts, et c'est attendu : l'un vérifie qu'une autre IP **n'est pas** bloquée, l'autre que le blocage par **compte** tient.
+
+**Limites assumées :**
+- Derrière un proxy, `TRUST_PROXY=true` est indispensable : sinon toutes les requêtes ont l'IP du proxy, et 20 fautes de frappe de 20 personnes bloquent tout le monde.
+- Un attaquant qui dispose de milliers d'IP et essaie 4 mots de passe par compte passe sous les deux seuils. Il teste alors 4 mots de passe par compte et par quart d'heure : c'est lent, et c'est pour cela que D15 impose 12 caractères au moins.
+
+## D29 – La limite du TP 1 suffit-elle pour la connexion ? (bloc 2, étape 6)
+**Question de l'énoncé : votre limite du TP 1 (étape 6) suffit-elle pour cette route ?**
+
+**Réponse : non.** Elle reste en place, devant toutes les routes, mais elle ne répond pas à la même question.
+
+| | Limite du TP 1 (D10) | Anti force brute (D27, D28) |
+|---|---|---|
+| Ce qu'elle compte | **toutes** les requêtes d'une IP, réussies ou non | les **échecs** de connexion |
+| Clé | l'IP | le compte **et** l'IP |
+| Seuil | 60 en rafale, puis 1 par seconde | 5 par compte, 20 par IP, en 15 minutes |
+| Mots de passe testables sur un compte, par jour, depuis une IP | environ **86 000** (3 600 par heure × 24) | **480** (5 par quart d'heure) |
+| Depuis 1 000 IP | 86 millions | toujours **480** : le compteur suit le compte |
+| Pendant le blocage, le bon mot de passe | accepté dès qu'un jeton se libère | **refusé** |
+
+**Parce que :**
+- Elle protège le **serveur** (débit), pas le **compte** : un attaquant patient reste sous 1 requête par seconde et teste 86 000 mots de passe par jour sans jamais voir un 429.
+- Elle compte les requêtes, pas les échecs : un utilisateur qui recharge la page consomme autant qu'un attaquant, et un attaquant avec beaucoup d'IP n'est jamais freiné.
+- La resserrer pour toutes les routes (par exemple 5 par quart d'heure) rendrait l'API inutilisable ; un seuil propre à la connexion ne gêne que les mots de passe faux.
+
+**Écarté :** une deuxième instance du limiteur du TP 1 montée sur `/v1/tokens` seulement, avec un seuil bas. Elle compterait aussi les connexions réussies, ne suivrait que l'IP (pas le compte), et laisserait passer le bon mot de passe pendant le blocage.
+
+**Vérifié** (`test/brute-force.test.ts`, 102 tests au total) : avec les réglages de production du limiteur (60 en rafale, 1/s) et la même horloge, 61 essais sur un compte donnent 5 × `401`, puis 55 × `LOGIN_LOCKED`, puis `RATE_LIMITED` au 61e seulement. Sans le blocage du compte, les 60 premiers mots de passe auraient été vérifiés.
+
+**Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.

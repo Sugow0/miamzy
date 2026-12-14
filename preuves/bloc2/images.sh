@@ -41,3 +41,6 @@ section etape-4/captures.txt "B. " "D. " | render 4 2
 # Étape 5 : « les trois appels à la route admin (admin, client, sans jeton) », puis le passage à « livrée ».
 section etape-5/captures.txt "A. " "B. " "C. " | render 5 1
 section etape-5/captures.txt "D. " "D1. " "D2. " | render 5 2
+# Étape 6 : « la série de 6 appels, avec les réponses », puis le journal sans mot de passe.
+{ sed -n '3,4p' etape-6/captures.txt; echo; section etape-6/captures.txt "A. " "B. "; } | render 6 1
+section etape-6/captures.txt "C. " | render 6 2
