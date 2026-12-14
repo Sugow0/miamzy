@@ -95,14 +95,24 @@ async function withItems(sql: SQL, rows: OrderRow[]): Promise<Order[]> {
 }
 
 /**
- * Les commandes « à lui » selon le rôle (tableau D14) : un client voit celles
- * qu'il a passées, un livreur celles qu'il livre. Condition SQL, jamais un
- * filtrage après coup : la base ne renvoie pas ce que l'appelant ne doit pas voir.
+ * Les commandes « à lui » selon le rôle (D23) : un client voit celles qu'il a
+ * passées, un livreur celles qu'il livre, un admin celles qu'il a passées (la
+ * liste de tout est une route à part). Condition SQL, jamais un filtrage après
+ * coup : la base ne renvoie pas ce que l'appelant ne doit pas voir.
  */
 function ownOrders(sql: SQL, auth: Auth) {
-  return auth.role === "courier"
-    ? sql`courier_id = ${auth.userId}`
-    : sql`user_id = ${auth.userId}`;
+  switch (auth.role) {
+    case "courier":
+      return sql`courier_id = ${auth.userId}`;
+    case "client":
+    case "admin":
+      return sql`user_id = ${auth.userId}`;
+    default: {
+      // Un rôle ajouté à ROLES sans être traité ici casse la compilation.
+      const unhandled: never = auth.role;
+      throw new Error(`Rôle non traité : ${unhandled}`);
+    }
+  }
 }
 
 /** Une commande donnée : en plus des siennes, l'admin les voit toutes. */
@@ -113,12 +123,13 @@ function visibleOrder(sql: SQL, auth: Auth) {
 export async function fetchOrder(
   sql: SQL,
   id: string,
-  auth?: Auth,
+  // Obligatoire : oublier l'appelant ne doit pas pouvoir ouvrir toutes les commandes.
+  auth: Auth,
 ): Promise<Order | null> {
   const rows: OrderRow[] = await sql`
     SELECT id, user_id, restaurant_id, status, total_cents, discount_cents, promo_code, currency, created_at
     FROM orders
-    WHERE id = ${id} ${auth ? sql`AND ${visibleOrder(sql, auth)}` : sql``}`;
+    WHERE id = ${id} AND ${visibleOrder(sql, auth)}`;
   return (await withItems(sql, rows))[0] ?? null;
 }
 
@@ -301,7 +312,7 @@ export function ordersRoutes(sql: SQL) {
         return created.id as string;
       });
 
-      const order = (await fetchOrder(sql, orderId)) as Order;
+      const order = (await fetchOrder(sql, orderId, auth)) as Order;
       c.header("Location", `/v1/orders/${order.id}`);
       return c.json(order, 201);
     }),
@@ -315,17 +326,23 @@ export function ordersRoutes(sql: SQL) {
         c,
         "updateOrderStatus",
       );
-      // Une seule requête fait les trois contrôles : la commande existe, il la
-      // livre, et elle est payée. Aucun « lire puis écrire » entre deux requêtes.
-      const [updated] = await sql`
-        UPDATE orders SET status = ${body.status}
-        WHERE id = ${id} AND courier_id = ${auth.userId} AND status = 'paid'
-        RETURNING id`;
-      if (!updated) {
-        const [mine] = await sql`
-          SELECT status FROM orders WHERE id = ${id} AND courier_id = ${auth.userId}`;
+      // Une seule instruction SQL fait les trois contrôles (la commande existe,
+      // il la livre, elle est payée) et lit le statut qui explique un refus.
+      // Les deux parties voient le même instantané : le 409 ne peut pas citer
+      // un statut lu après coup, modifié entre deux requêtes.
+      const [result] = await sql`
+        WITH mine AS (
+          SELECT status FROM orders WHERE id = ${id} AND courier_id = ${auth.userId}
+        ), updated AS (
+          UPDATE orders SET status = ${body.status}
+          WHERE id = ${id} AND courier_id = ${auth.userId} AND status = 'paid'
+          RETURNING id
+        )
+        SELECT (SELECT status FROM mine) AS status,
+               (SELECT count(*) FROM updated)::int AS updated`;
+      if (result.updated === 0) {
         // Pas une de ses livraisons : introuvable, comme à l'étape 4 (D24).
-        if (!mine) {
+        if (result.status === null) {
           throw notFound(
             "ORDER_NOT_FOUND",
             "Aucune commande ne porte cet identifiant.",
@@ -334,10 +351,10 @@ export function ordersRoutes(sql: SQL) {
         throw new ApiError(
           409,
           "INVALID_STATUS_TRANSITION",
-          `Seule une commande payée peut être marquée livrée (statut actuel : ${mine.status}).`,
+          `Seule une commande payée peut être marquée livrée (statut actuel : ${result.status}).`,
         );
       }
-      return c.json((await fetchOrder(sql, id)) as Order, 200);
+      return c.json((await fetchOrder(sql, id, auth)) as Order, 200);
     }),
   );
 
