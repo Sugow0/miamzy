@@ -107,6 +107,11 @@ function ownOrders(sql: SQL, auth: Auth) {
     case "client":
     case "admin":
       return sql`user_id = ${auth.userId}`;
+    case "partner":
+      // Un partenaire n'est pas un compte : aucune commande n'est « à lui ».
+      // Il n'arrive pas ici (x-roles le refuse avant), mais si cela changeait,
+      // il ne verrait rien plutôt que les commandes d'un autre (D37).
+      return sql`false`;
     default: {
       // Un rôle ajouté à ROLES sans être traité ici casse la compilation.
       const unhandled: never = auth.role;

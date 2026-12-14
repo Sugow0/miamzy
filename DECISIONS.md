@@ -832,3 +832,41 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Vérifié** (`test/brute-force.test.ts`, 102 tests au total) : avec les réglages de production du limiteur (60 en rafale, 1/s) et la même horloge, 61 essais sur un compte donnent 5 × `401`, puis 55 × `LOGIN_LOCKED`, puis `RATE_LIMITED` au 61e seulement. Sans le blocage du compte, les 60 premiers mots de passe auraient été vérifiés.
 
 **Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.
+
+## D37 – Ce que dit le jeton partenaire (bloc 2, étape 10)
+**Question de l'énoncé : comment votre jeton dit-il ce qu'il autorise ?**
+
+**Choix (groupe) :** un JWT signé **comme les autres** (même clé `JWT_SECRET`, même algorithme `HS256`, même vérification, D17 et D20), dont le contenu dit lui-même ce qu'il ouvre :
+
+| Champ | Valeur | Sens |
+|---|---|---|
+| `sub` | id de la ligne `partners` (UUIDv7) | Qui appelle : un partenaire, pas un compte (même champ que D18). |
+| `role` | `partner` | Le rôle que les `x-roles` du contrat comparent (D25). |
+| `scope` | `orders:read` | **Ce qu'il autorise** : lire des commandes, rien d'autre (D38). |
+| `restaurantId` | id du restaurant | **Sur quoi** : un seul restaurant. |
+| `iat`, `exp` | dates | 30 jours de validité (voir plus bas). |
+
+Aucun nom de partenaire ni donnée personnelle dans le jeton : il est lisible sans la clé (D18).
+
+- **`partner` est un rôle du code, pas de la base.** Il est ajouté à `ROLES` (`src/auth.ts`), pas à l'enum `user_role` : un partenaire n'est pas un utilisateur (pas de compte, pas de mot de passe, pas de connexion par `POST /v1/tokens`). Le compilateur a obligé à le traiter dans le `switch` exhaustif de `ownOrders` (D23) : un partenaire n'y voit **rien** (`false`), au cas où une route existante l'accepterait un jour par erreur.
+- **La vérification contrôle la forme** (`verifyAccessToken`) : une portée inconnue, un jeton `partner` sans `restaurantId` valide, ou un jeton de compte qui porterait un `restaurantId` → 401 `UNAUTHENTICATED`, comme un rôle inconnu.
+- **Émission : un script d'administration local**, `bun run partner:issue "<nom>" <restaurantId>` (`apps/api/scripts/partner-issue.ts`). Il crée la ligne `partners`, puis écrit le jeton **une seule fois**, seul sur la sortie standard (les messages vont sur la sortie d'erreur) ; le jeton n'est stocké nulle part. Comme pour les comptes admin (D16), il faut déjà avoir la main sur la machine, le `.env` et la base. Le tableau de D14 prévoyait « émettre ou révoquer : admin » ; c'est bien un administrateur qui le fait, mais par un script, pas par une route.
+- Le script racine appelle `bun` directement au lieu de `bun run --filter` (règle du monorepo) : essayé, `--filter` préfixe chaque ligne de sortie par le nom du paquet (le jeton capturé par `$(…)` serait faux) et coupe un argument entre guillemets en plusieurs (`"Stats Resto"` devenait deux arguments).
+
+**Durée de vie : 30 jours** (`PARTNER_TTL_SECONDS`), distincte de `JWT_TTL_SECONDS`, qui reste plafonné à 900 secondes pour les comptes (D19). Une application serveur ne se « reconnecte » pas toutes les 15 minutes : il faudrait lui confier un secret de plus pour renouveler son jeton. Ce qui rend la durée acceptable, c'est que **le retrait ne dépend pas de l'expiration** : chaque requête d'un partenaire relit sa ligne, et un `revoked_at` posé coupe l'accès à la requête suivante (D39). L'expiration ne sert plus qu'à borner un jeton oublié.
+
+**Parce que :**
+- L'API sait déjà vérifier un JWT HS256 en une ligne (D20) : aucune dépendance, aucun second mécanisme d'authentification à expliquer ni à protéger.
+- La portée et le restaurant sont **signés** : le partenaire ne peut pas élargir son droit en réécrivant le contenu (testé en D38).
+
+**Écarté :**
+- **Clé opaque en base** (chaîne aléatoire stockée hachée, retrouvée à chaque requête) : révocable par construction, mais c'est un second mécanisme d'authentification à côté du JWT (format, hachage, recherche, en-tête), et la ligne `partners` relue en D39 donne déjà la révocation.
+- **Route admin d'émission** (`POST /v1/partners`) : une surface d'attaque de plus, qui fabrique des accès ; l'énoncé ne demande que l'idée du jeton limité. Même raisonnement que D16.
+- Ajouter `partner` à l'enum `user_role` : il faudrait un compte et un mot de passe à un programme qui n'en a pas besoin, et `POST /v1/tokens` saurait alors émettre un jeton partenaire.
+
+**Vérifié** (`test/partners.test.ts`, section « ce que dit le jeton partenaire », 5 tests) : l'émission crée la ligne (nom, restaurant, `revoked_at` nul) ; en-tête `HS256`, clés exactement `exp, iat, restaurantId, role, scope, sub`, `exp - iat` = 2 592 000 s, le nom du partenaire absent du contenu ; restaurant inconnu → aucun jeton, 0 ligne ; créer et payer une commande avec ce jeton → 403 `FORBIDDEN`, 0 commande, 0 paiement, commande toujours `pending` ; `GET /v1/orders`, `GET /v1/orders/{id}`, `GET /v1/users/{id}`, `GET /v1/admin/orders` et `PATCH /v1/orders/{id}` → 403 sans l'id de la commande dans la réponse, statut inchangé ; témoin : un client garde l'accès à ses routes. Le script refuse sans arguments, avec un `restaurantId` qui n'est pas un UUID (code 2) et avec un restaurant inconnu (code 1, rien d'écrit).
+
+**Limites assumées :**
+- Le jeton n'est affiché qu'une fois et n'est stocké nulle part : s'il est perdu, on en émet un autre (nouvelle ligne) et on révoque l'ancien.
+- Un partenaire = un restaurant. Une application qui sert dix restaurants reçoit dix jetons.
+- 30 jours restent longs si la relecture de la ligne (D39) venait à être retirée : c'est la seule chose qui rend cette durée acceptable, et elle est testée.
