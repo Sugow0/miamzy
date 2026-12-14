@@ -58,3 +58,8 @@ section etape-9/captures.txt "F. " | render 9 3
 section etape-10/captures.txt "A. " "B. " | render 10 1
 section etape-10/captures.txt "C. " "D. " "E. " | render 10 2
 section etape-10/captures.txt "F. " "F1. " | render 10 3
+# Étape 12 (bonus) : « trois captures du parcours ». capture-1.png est la page elle-même,
+# rendue par Chrome dans capturer.sh ; puis refuser et autoriser, l'accès limité, le retrait.
+section etape-12/captures.txt "C. " "D. " "E. " | render 12 2
+section etape-12/captures.txt "F. " "G. " "H. " | render 12 3
+section etape-12/captures.txt "I. " "J. " "K. " | render 12 4
