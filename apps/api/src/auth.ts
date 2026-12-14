@@ -23,6 +23,25 @@ const ALG = "HS256";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Lit JWT_TTL_SECONDS : un entier de 1 à 900, 900 si absent. Toute autre valeur
+ * lève une erreur et l'API ne démarre pas (D19). Extrait pour être testé.
+ */
+export function parseTtlSeconds(value: string | undefined): number {
+  const ttl = value === undefined ? MAX_TTL_SECONDS : Number(value);
+  if (
+    value === "" ||
+    !Number.isInteger(ttl) ||
+    ttl < 1 ||
+    ttl > MAX_TTL_SECONDS
+  ) {
+    throw new Error(
+      `JWT_TTL_SECONDS doit être un entier de 1 à ${MAX_TTL_SECONDS}.`,
+    );
+  }
+  return ttl;
+}
+
 export const unauthenticated = () =>
   new ApiError(
     401,
@@ -54,6 +73,20 @@ export function signAccessToken(
   );
 }
 
+/**
+ * hono vérifie `exp` AVANT la signature : un jeton forgé et expiré lèverait
+ * « expiré ». On ne dit « expiré » que si la signature est bonne, sinon un faux
+ * jeton recevrait « reconnectez-vous » au lieu du refus générique (D20).
+ */
+async function isSigned(token: string, config: AuthConfig) {
+  try {
+    await verify(token, config.secret, { alg: ALG, exp: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Vérifie la signature, l'algorithme et les dates, puis la forme du contenu. */
 export async function verifyAccessToken(
   token: string,
@@ -66,11 +99,16 @@ export async function verifyAccessToken(
     // Seule l'expiration est dite au client : elle lui dit quoi faire (se
     // reconnecter) et n'aide pas à fabriquer un jeton. Tous les autres cas
     // (signature, format, algorithme) donnent la même réponse.
-    if (err instanceof JwtTokenExpired) throw tokenExpired();
+    if (err instanceof JwtTokenExpired && (await isSigned(token, config))) {
+      throw tokenExpired();
+    }
     throw unauthenticated();
   }
-  const { sub, role } = payload;
+  const { sub, role, exp } = payload;
   if (
+    // hono ne contrôle `exp` que s'il est présent : sans lui, un jeton
+    // correctement signé serait valable pour toujours (D19).
+    typeof exp !== "number" ||
     typeof sub !== "string" ||
     !UUID.test(sub) ||
     !ROLES.includes(role as Role)
@@ -90,10 +128,10 @@ export function authenticate(config: AuthConfig): MiddlewareHandler<{
   return async (c, next) => {
     const header = c.req.header("authorization");
     if (header) {
-      const [scheme, token] = header.split(" ");
+      // « Bearer », un ou plusieurs espaces, le jeton, rien après (RFC 7235).
+      const token = /^Bearer +(\S+)$/i.exec(header)?.[1];
       try {
-        if (scheme?.toLowerCase() !== "bearer" || !token)
-          throw unauthenticated();
+        if (!token) throw unauthenticated();
         c.set("auth", await verifyAccessToken(token, config));
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;

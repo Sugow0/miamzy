@@ -430,7 +430,13 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 - En production, créer le premier admin demanderait un script d'administration (même principe : accès à la machine), pas encore écrit.
 - Les 4 comptes de démo partagent le même mot de passe (hachés séparément) : acceptable pour une démo locale, jamais en production.
 
-**Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
+**Revue de code de la PR #14 (corrections avant fusion) :**
+- **Une 500 provoquée par un client** : un prénom contenant un caractère NUL (`\u0000`) passait la validation du contrat, puis PostgreSQL refusait l'octet et l'API répondait 500. Le contrat refuse maintenant les caractères de contrôle et un prénom fait seulement d'espaces (`pattern` de `firstName`) : 422 avant toute requête. Testé (`users.test.ts`).
+- **L'unicité de l'e-mail dépendait de chaque appelant** : l'index `UNIQUE` est sensible à la casse, seule la route d'inscription mettait l'adresse en minuscules. La base l'exige désormais (contrainte `users_email_lowercase`, migration écrite à la main car Prisma ne modélise pas les `CHECK`). Testé, sabotage compris : sans la contrainte, exactement le test « la base refuse une adresse en majuscules » échoue.
+- **Le seed vérifie qu'il trouve chacun des 4 comptes de démo** : s'il en manque un, il s'arrête en erreur au lieu de laisser un compte sans mot de passe utilisable.
+- Constaté, non réécrit (historique poussé) : la migration `user_roles` a été commitée sous `feat(db)` avec le schéma, au lieu d'un commit `chore(db)` séparé.
+
+**Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé (contrôle de bon sens seulement : il vaut 0 pour tout hash, la preuve que c'est de l'Argon2id est le préfixe `$argon2id$` affiché, et les tests vérifient le mot de passe contre le hash) ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
 
 ## D17 – Signature du jeton et routes privées par défaut (bloc 2, étape 2)
 **Question de l'énoncé : quel algorithme de signature, et pourquoi ?**
@@ -507,6 +513,14 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 - Durée non bornée dans la configuration : un `JWT_TTL_SECONDS=86400` passerait sans bruit.
 
 **Vérifié** (`test/expiry.test.ts`) : un jeton émis il y a 16 minutes → 401 `TOKEN_EXPIRED` avec « reconnectez-vous » ; **témoin** : un jeton émis il y a 14 minutes est accepté (le test n'est pas muet) ; plafond à 900 secondes. La preuve de l'étape attend réellement l'expiration avec `JWT_TTL_SECONDS=2`.
+
+**Revue de code de la PR #15 (corrections avant fusion) :**
+- **Un jeton forgé et expiré recevait `TOKEN_EXPIRED`** (« reconnectez-vous ») au lieu du refus générique : `hono/jwt` contrôle `exp` **avant** la signature. On ne répond « expiré » que si la signature est bonne (`isSigned`, revérification sans contrôle de `exp`) ; sinon `UNAUTHENTICATED`. Testé, sabotage compris : sans ce contrôle, exactement le test « forgé ET expiré » échoue.
+- **Un jeton bien signé sans `exp` valait pour toujours** (`hono` ne contrôle `exp` que s'il est présent) : refusé en 401.
+- **En-tête `Authorization`** lu par `/^Bearer +(\S+)$/i` : plusieurs espaces acceptés (RFC 7235), du texte après le jeton refusé (avant : l'inverse).
+- **Le plafond de 900 secondes est testé** : la lecture de `JWT_TTL_SECONDS` est dans `parseTtlSeconds` (0, 901, 86400, `abc`, vide, 1.5 et -5 refusés).
+- **Les preuves du TP 1 sont figées au contrat 1.x** (choix du groupe) : depuis le jeton obligatoire, leurs scripts reçoivent 401 ou 422. `preuves/README.md` dit comment les rejouer (revenir au dernier commit du TP 1).
+- Reporté à l'étape 9, comme prévu en D17 : refuser une `JWT_SECRET` de moins de 32 caractères.
 
 **Limites assumées :**
 - Le client retape son mot de passe toutes les 15 minutes d'activité : acceptable pour le TP, gênant pour une vraie application.

@@ -42,7 +42,14 @@ try {
   // Un hachage par compte : chacun a son propre sel, donc un hash différent.
   for (const email of DEMO_ACCOUNTS) {
     const hash = await hashPassword(demoPassword);
-    await sql`UPDATE users SET password_hash = ${hash} WHERE email = ${email}`;
+    const updated =
+      await sql`UPDATE users SET password_hash = ${hash} WHERE email = ${email} RETURNING id`;
+    // Si seed.sql ne crée plus ce compte, on s'arrête : un compte de démo sans
+    // mot de passe utilisable ne doit pas passer inaperçu.
+    if (updated.length !== 1) {
+      console.error(`Compte de démo introuvable dans seed.sql : ${email}`);
+      process.exit(1);
+    }
   }
   console.table(
     await sql`SELECT email, role, left(password_hash, 30) AS password_hash

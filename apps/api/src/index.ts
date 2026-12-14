@@ -1,6 +1,6 @@
 import { type Server, SQL } from "bun";
 import { createApp } from "./app";
-import { MAX_TTL_SECONDS } from "./auth";
+import { parseTtlSeconds } from "./auth";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -17,15 +17,11 @@ if (!secret) {
 
 // Durée de vie configurable (pour tester l'expiration sans attendre 15 minutes),
 // mais jamais au-delà de 15 minutes : une valeur hors bornes empêche le démarrage.
-const ttlSeconds = Number(process.env.JWT_TTL_SECONDS ?? MAX_TTL_SECONDS);
-if (
-  !Number.isInteger(ttlSeconds) ||
-  ttlSeconds < 1 ||
-  ttlSeconds > MAX_TTL_SECONDS
-) {
-  console.error(
-    `JWT_TTL_SECONDS doit être un entier de 1 à ${MAX_TTL_SECONDS}.`,
-  );
+let ttlSeconds: number;
+try {
+  ttlSeconds = parseTtlSeconds(process.env.JWT_TTL_SECONDS);
+} catch (err) {
+  console.error((err as Error).message);
   process.exit(1);
 }
 
