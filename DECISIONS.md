@@ -893,4 +893,31 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Vérifié** (`test/fields.test.ts`) : quantités `-1`, `0`, `100`, `1.5`, `"2"` → 422 sur `items.0.quantity`, aucune commande en base ; 50 lignes → 201 (total 50 × 1 €) ; 51 lignes → 422 « au plus 50 éléments autorisés », aucune commande ; statut `teleported` → 422 « valeur autorisée : delivered », statut resté `paid` ; `cash`, `CARD` → 422 ; code promo en minuscules, restaurant non UUID, liste vide → 422 ; prénom vide, en espaces, trop long, avec NUL, téléphone hors E.164 → 422, profil inchangé.
 **Sabotage** (copie de sauvegarde, restaurée) : retirer `maxItems: 50` du contrat → exactement le test « 50 lignes : acceptée ; 51 lignes : 422 » tombe.
 
-**Limites :** les bornes ne disent rien du sens (un prénom « aaaa » est valide). Un nombre très grand (`1e308`) est refusé par `maximum`, mais un corps JSON de plusieurs mégaoctets est lu avant d'être refusé : pas de limite de taille de corps (à ajouter si l'API est exposée).
+**Limites :** les bornes ne disent rien du sens (un prénom « aaaa » est valide). Un nombre très grand (`1e308`) est refusé par `maximum`, mais un corps JSON de plusieurs mégaoctets est lu avant d'être refusé : aucune limite de taille de corps dans notre code, seulement celle de `Bun.serve` par défaut (`maxRequestBodySize`, 128 Mo d'après la documentation de Bun, non mesuré ici). À resserrer si l'API est exposée.
+
+## D32 – Ce que le serveur calcule et ne reçoit jamais (bloc 2, étape 7)
+**Question de l'énoncé : qu'est-ce qui doit être calculé par le serveur et jamais reçu du client ?**
+
+**Réponse :** tout ce qui touche à **l'identité**, à **l'argent** et à **l'état** d'une ressource. Aucun de ces champs n'existe dans un corps de requête du contrat : envoyé, il est refusé en 422 (D30) ; et le code ne le lit nulle part dans la requête.
+
+| Donnée | D'où elle vient |
+|---|---|
+| `id` (utilisateur, commande, paiement) | PostgreSQL, `uuidv7()` |
+| `createdAt` | PostgreSQL, `now()` |
+| `userId` d'une commande | le jeton (D22) |
+| `role` | `'client'` à l'inscription ; seul un accès direct à la base le change |
+| `status` d'une commande | `pending` à la création, `paid` par le paiement, `delivered` par le livreur (D26) |
+| `courierId` | la base (affectation hors API) |
+| `items[].unitPriceCents`, `name` | la table `dishes`, **au moment de la commande**, copiés dans la ligne |
+| `totalCents`, `discountCents`, `currency` | calculés à partir des prix en base et de la règle du code promo (D11) |
+| `amountCents`, `currency`, `status` d'un paiement | la commande payée |
+| `expiresIn`, `exp` du jeton | la configuration du serveur (D19) |
+
+**Parce que :** un prix ou un rôle reçu du client est une valeur que le client choisit (`"prix": 0`, `"tarif": "agent"`, cas 6). Masquer un champ dans l'application ne protège rien : n'importe qui peut envoyer la requête à la main. Le prix est **copié** dans la commande : un changement de carte ensuite ne change pas une commande déjà passée ni son paiement.
+
+**Vérifié** (`test/fields.test.ts`) : une commande avec `price`, `totalCents`, `discountCents`, `status`, `userId` ou `currency` → 422 « champ inconnu » sur ce champ, aucune commande en base ; `unitPriceCents` dans une ligne → 422 ; une commande normale → total 24,50 € calculé depuis la base, statut `pending`, `userId` du jeton, prix unitaires de la base ; après une baisse des prix du restaurant à 0,01 €, la commande vaut toujours 24,50 € ; un paiement avec `amountCents: 1` → 422, sans lui → montant égal au total de la commande.
+**Sabotage** (copie de sauvegarde, restaurée) : retirer `additionalProperties: false` de `CreateOrderRequest` → exactement 7 tests tombent : les 6 « commande avec … : 422 » et celui de l'étape 4 « userId dans le corps est refusé », qui repose sur la même liste blanche.
+
+**Limites :** `courierId` n'a pas de route d'affectation : il n'est posé que par le seed. Les montants ne sont pas recalculés si une règle de remise change après coup (voulu : la commande garde le prix convenu).
+
+**Preuve de l'étape 7** : voir ci-dessous, après la capture.

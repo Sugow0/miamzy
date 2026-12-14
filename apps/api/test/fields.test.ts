@@ -233,3 +233,77 @@ describe("des valeurs permises, champ par champ (bloc 2, étape 7)", () => {
     expect(after).toEqual(before);
   });
 });
+
+describe("ce que le serveur calcule et ne reçoit jamais (bloc 2, étape 7)", () => {
+  const ordersCount = async () =>
+    Number((await sql`SELECT count(*) AS n FROM orders`)[0].n);
+
+  test.each([
+    ["son propre prix", { price: 0 }, "price"],
+    ["son propre total", { totalCents: 1 }, "totalCents"],
+    ["sa propre remise", { discountCents: 2450 }, "discountCents"],
+    ["son propre statut", { status: "paid" }, "status"],
+    [
+      "un autre client",
+      { userId: "0193c0de-0000-7000-8000-000000000000" },
+      "userId",
+    ],
+    ["sa propre devise", { currency: "XOF" }, "currency"],
+  ])("commande avec %s : 422 et rien n'est créé", async (_, extra, field) => {
+    const res = await call("/v1/orders", {
+      json: {
+        restaurantId: w.restaurantId,
+        items: [{ dishId: w.dishA.id, quantity: 2 }],
+        ...extra,
+      },
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details).toContainEqual({
+      field,
+      issue: "champ inconnu",
+    });
+    expect(await ordersCount()).toBe(0);
+  });
+
+  test("un prix unitaire glissé dans une ligne : 422", async () => {
+    const res = await createOrder(call, w, {
+      items: [{ dishId: w.dishA.id, quantity: 2, unitPriceCents: 1 } as never],
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details[0].field).toBe("items.0.unitPriceCents");
+    expect(await ordersCount()).toBe(0);
+  });
+
+  test("le total vient des prix en base, au moment de la commande", async () => {
+    const res = await createOrder(call, w); // 2 × 10,00 € + 1 × 4,50 €
+    expect(res.status).toBe(201);
+    expect(res.body.totalCents).toBe(2 * 1000 + 450);
+    expect(res.body.status).toBe("pending");
+    expect(res.body.userId).toBe(w.userId);
+    expect(
+      res.body.items.map((i: { unitPriceCents: number }) => i.unitPriceCents),
+    ).toEqual([1000, 450]);
+
+    // Le restaurant change ses prix ensuite : la commande garde ceux du moment.
+    await sql`UPDATE dishes SET price_cents = 1 WHERE restaurant_id = ${w.restaurantId}`;
+    const again = await call(`/v1/orders/${res.body.id}`);
+    expect(again.body.totalCents).toBe(2450);
+  });
+
+  test("le montant payé est celui de la commande, jamais celui du client", async () => {
+    const order = await createOrder(call, w);
+    const refused = await call(`/v1/orders/${order.body.id}/payments`, {
+      json: { method: "card", amountCents: 1 },
+      headers: { "idempotency-key": "cle-montant-0001" },
+    });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.details[0].field).toBe("amountCents");
+
+    const paid = await call(`/v1/orders/${order.body.id}/payments`, {
+      json: { method: "card" },
+      headers: { "idempotency-key": "cle-montant-0002" },
+    });
+    expect(paid.status).toBe(201);
+    expect(paid.body.amountCents).toBe(order.body.totalCents);
+  });
+});
