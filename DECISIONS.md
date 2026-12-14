@@ -1336,3 +1336,61 @@ En bonus : `bun run partner:revoke`, puis le même appel → 401 `TOKEN_REVOKED`
 - Elle laisse des lignes dans la table `partners` de la base de développement : 7 lignes `… (preuve)` (deux essais du script, dont un interrompu par une commande `head` absente de macOS, la première capture, puis la capture rejouée après la revue de la PR #25). Les jetons de ces exécutions n'ont été écrits que dans des fichiers temporaires effacés ; par précaution, les lignes restées actives ont été révoquées après chaque capture avec `bun run partner:revoke` : les 7 sont révoquées. Un `bun run db:seed` les vide.
 - **Erreur corrigée pendant la capture :** le témoin ne trouvait que 189 identifiants de commandes sur 250. `grep -oFf` de macOS manque des correspondances sur une très longue ligne (une page JSON) ; le détecteur aurait pu être muet de la même façon. Il cherche maintenant chaque identifiant séparément (`grep -qF`), et le témoin trouve 250 sur 250.
 - La preuve montre la barrière du rôle (le message cite le rôle `client`) ; celle de la portée, seule, est prouvée par les tests et les sabotages de D38, pas par une capture.
+
+## D40 – Les tests de sécurité : une attaque par règle (bloc 2, étape 11)
+**Questions de l'énoncé : quelles attaques testez-vous ? Comment créez-vous les comptes et les jetons nécessaires aux tests ?**
+
+**Choix (groupe) :** un fichier [`apps/api/test/attacks.test.ts`](apps/api/test/attacks.test.ts), **un `describe` par règle du cours**, chaque test écrit comme l'attaquant enverrait sa requête. Chaque test vérifie un **refus** : le code HTTP et le code d'erreur exacts, **et** une base identique avant et après l'attaque. Il est lancé par la commande de tous les tests (`bun run test`), avec ceux du TP 1. Les tests détaillés de chaque étape restent dans leur fichier : celui-ci est le résumé exécutable, règle par règle.
+
+Les 8 règles du cours ne sont pas dans l'énoncé du TP (elles sont dans les slides). Le groupe en a **déduit 9 des étapes** : une par étape de sécurisation, plus celle du jeton limité. À confronter aux slides, les intitulés peuvent changer :
+
+| Règle | Attaque rejouée | Refus attendu |
+|---|---|---|
+| 1. L'identité se vérifie, le rôle ne se choisit pas | s'inscrire avec `"role": "admin"` ; deviner si un e-mail a un compte | 422 sur `role` ; même 401, octet pour octet, compte connu ou non |
+| 2. Un jeton est signé, vérifié et expire | `alg: none` qui se dit admin ; vrai jeton de client réécrit en admin ; jeton expiré | 401 `UNAUTHENTICATED` ; 401 `UNAUTHENTICATED` ; 401 `TOKEN_EXPIRED` |
+| 3. Chacun ses données | l'id d'un autre dans l'URL : lire, payer sa commande, lire son profil | 404 `ORDER_NOT_FOUND` (et 404 au paiement), 404 `USER_NOT_FOUND` |
+| 4. Refus par défaut, rôles | un client sur la route admin, puis qui passe une commande à « livrée » | 403 `FORBIDDEN` deux fois |
+| 5. Limiter les essais | 6 mots de passe en série, puis le bon | 5 × 401, puis 429 `LOGIN_LOCKED` avec `Retry-After`, même pour le bon |
+| 6. Liste blanche des champs et des valeurs | `role` dans son profil, `price: 0`, quantité −5, statut `refunded` | 422 `VALIDATION_FAILED` quatre fois |
+| 7. Requêtes paramétrées | `' OR '1'='1`, `x'; DROP TABLE restaurants; --`, `%%` dans la recherche | 200 avec 0 résultat ; témoin : `chez` trouve le restaurant |
+| 8. Aucun secret dans le code | la vraie API (`src/index.ts`, clé aléatoire passée par l'environnement) : jeton signé avec chacune des clés connues du dépôt ; la même API sans clé, ou avec une clé courte | 401 pour chaque clé ; code de sortie 1, elle ne démarre pas |
+| 9. Un jeton limité au strict nécessaire | jeton partenaire qui crée, paie, lit un autre restaurant, puis révoqué | 403, 403, 404, puis 401 `TOKEN_REVOKED` |
+
+Soit 13 attaques sur 9 règles (6 demandées au minimum), plus un témoin.
+
+**Comptes et jetons :** tout est créé **dans la base de test** (`*_test`, seule acceptée par `test/setup.ts`), vidée avant chaque test. Les comptes viennent des helpers existants (`makeWorld`, `makeUser`) ; les jetons sont signés avec `TEST_AUTH`, une clé propre aux tests, jamais celle de `.env` ; le jeton partenaire vient de `issuePartner`, la fonction du script d'administration. Aucun test n'utilise les comptes de démo ni `DEMO_PASSWORD` : les tests tournent sur un poste neuf et en CI sans aucun secret. La règle 8 lance le **vrai point d'entrée** `src/index.ts` dans un processus à part, sur un port libre et la base de test, avec une clé aléatoire tirée dans le test, comme en production où la clé vient de l'environnement : une clé de repli écrite dans `index.ts` serait donc rejouée.
+
+**« Rien de modifié en base » : une empreinte de toute la base** (`dbFingerprint` dans [`apps/api/test/helpers.ts`](apps/api/test/helpers.ts)). Pour chaque table de `public` (lue dans `information_schema`, donc une table ajoutée demain est comptée ; `_prisma_migrations` exclue), le nombre de lignes et une md5 du contenu trié. Le helper `refused()` la prend avant et après l'attaque et exige l'égalité. Le nom de table passe par `sql(name)` (identifiant échappé) : le garde-fou de D34 l'accepte.
+
+**Parce que :**
+- Un refus qui écrit avant de refuser n'est pas un refus : l'empreinte attrape aussi une écriture **ailleurs** que dans la table visée (un compteur, un journal, une ligne de paiement).
+- Un seul fichier, une attaque lisible par règle : le correcteur et le groupe retrouvent l'attaque sans parcourir 20 fichiers.
+
+**Écarté :**
+- Pointer seulement vers les tests existants (option écartée par le groupe) : ils sont dispersés, et tous ne vérifient pas que la base est intacte.
+- Relire seulement la ligne visée (option écartée) : une écriture dans une autre table passerait.
+- Une transaction annulée autour de chaque test : elle masquerait justement les écritures qu'on veut voir.
+
+**Vérifié :**
+- Le fichier : 14 tests verts (13 attaques et le témoin). Toute la suite : verte, en une commande (le décompte est dans la preuve).
+- **Témoin de l'empreinte** : une ligne insérée dans `restaurants` change l'empreinte.
+- **Sabotage 1** (sur une copie de sauvegarde, restaurée ensuite) : empreinte rendue aveugle (une valeur constante). Seul le test témoin tombe ; les attaques restent vertes, ce qui est attendu (elles n'écrivent rien) et montre pourquoi le témoin est nécessaire.
+- **Sabotage 2** : `PATCH /v1/users/{id}` écrit le prénom « Pirate » **avant** de valider le corps, puis refuse quand même en 422. Le test d'attaque « règle 6 » tombe (empreinte différente, alors que le 422 est bien renvoyé), avec les 11 tests de l'étape 7 qui relisent le profil.
+- **Sabotage 3** : `index.ts` lit `process.env.JWT_SECRET ?? "cle-de-l-autre-poste-0123456789abcdef"` (clé de repli tirée du dépôt). Le test « la vraie API sans clé, ou avec une clé courte » tombe (l'API démarre au lieu de sortir en 1), avec le test « sans clé » de l'étape 9.
+- **Sabotage 4** : `index.ts` ignore l'environnement et signe avec cette même clé écrite en dur. Les deux tests de la règle 8 tombent (le jeton forgé avec la clé du dépôt passe, et la vraie clé n'ouvre plus rien), avec les 3 tests de démarrage de l'étape 9.
+- Une clé vide ne peut pas servir à signer : WebCrypto la refuse avant tout envoi. Elle a été retirée de la liste de la règle 8 (premier essai en erreur, pas en échec d'assertion).
+
+**Limites assumées :**
+- Les intitulés des règles sont ceux du groupe, pas ceux des slides : à vérifier.
+- L'empreinte compare l'état de la base, pas les écritures : une écriture annulée avant la réponse (insérer puis supprimer) et l'avancée d'une séquence passent inaperçues. Elle ne voit que la base : un effet hors base (journal, compteur en mémoire) n'est pas couvert. Le compteur anti force brute, en mémoire, change justement pendant l'attaque de la règle 5 : c'est voulu, et testé dans `brute-force.test.ts`.
+- La liste des clés de la règle 8 est tenue à la main (celles relevées par la preuve de l'étape 9, plus `changeme` et `secret`) : une clé ajoutée au dépôt demain n'y sera pas d'office. La règle 8 prouve qu'une clé connue du dépôt n'ouvre pas l'API ; l'absence de secret dans l'historique est prouvée par le script de l'étape 9, pas par un test.
+- Les attaques passent par `app.request` (en mémoire), pas par le réseau : le proxy, TLS et l'adresse IP réelle ne sont pas testés.
+
+**Revue de code de la PR #26 (corrections avant fusion) :**
+- La règle 8 montait sa propre API avec `createApp` : elle ne passait jamais par `src/index.ts`, seul endroit où une clé de repli pourrait se cacher, et ne pouvait donc pas tomber. Elle lance maintenant le vrai point d'entrée (sabotages 3 et 4).
+- Les règles 1 et 5 ne vérifiaient pas que le compte visé avait été créé : si l'inscription échouait, l'attaque visait un inconnu et passait sans rien prouver. L'inscription doit maintenant répondre 201.
+- La liste des clés n'était pas « toutes les clés du dépôt » : complétée, et présentée comme tenue à la main.
+- Le titre du test de la règle 4 annonçait un rôle « déclaré » qui n'était pas envoyé : renommé.
+- Le script de preuve s'arrêtait sans rien dire si les tests plantaient, et comptait mal un test ignoré ou en échec. Il affiche maintenant le code de sortie d'abord, marque « ÉCHEC » ou « ignoré », et sort en 1 (« PREUVE EN ÉCHEC ») si une attaque passe. Essayé avec le sabotage 4 : « refusées comme attendu : 11 » sur 13.
+
+**Preuve de l'étape 11** (`preuves/bloc2/etape-11/`, `bash preuves/bloc2/etape-11/capturer.sh > preuves/bloc2/etape-11/captures.txt`, sans API lancée ; images `capture-1.png` et `capture-2.png` par `bash preuves/bloc2/images.sh`). Le script lance `bun run test` avec le rapport JUnit de Bun en plus, ce qui donne la liste des tests quel que soit le terminal : (A) la commande unique, son décompte, son code de sortie 0 et les tests réussis par fichier ; (B) les attaques de `attacks.test.ts`, groupées par règle, chacune « ok » (refusée comme attendu), puis le total : 13 attaques sur 9 règles, toutes refusées. Le rapport JUnit, qui contient le nom de la machine, reste dans un dossier temporaire.

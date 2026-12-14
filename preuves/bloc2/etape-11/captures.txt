@@ -1,0 +1,72 @@
+# Bloc 2, étape 11 : les attaques du cours, rejouées par les tests
+commit 151bcd3
+
+### A. Une seule commande lance tous les tests, ceux du TP 1 compris
+$ bun run test -- --reporter=junit --reporter-outfile=<fichier temporaire>
+ 217 pass
+ 0 fail
+Ran 217 tests across 21 files. [7.38s]
+code de sortie : 0 (attendu : 0)
+
+Tests par fichier (réussis / total) :
+  test/profile.test.ts                 4 / 4
+  test/ownership.test.ts               8 / 8
+  test/users.test.ts                   8 / 8
+  test/errors.test.ts                  8 / 8
+  test/auth.test.ts                    9 / 9
+  test/orders.test.ts                  4 / 4
+  test/expiry.test.ts                  6 / 6
+  test/no-raw-sql.test.ts              2 / 2
+  test/pagination.test.ts              6 / 6
+  test/brute-force.test.ts            17 / 17
+  test/partners.test.ts               23 / 23
+  test/rate-limit.test.ts              9 / 9
+  test/search.test.ts                 11 / 11
+  test/fields.test.ts                 36 / 36
+  test/attacks.test.ts                14 / 14
+  test/roles.test.ts                  13 / 13
+  test/secrets.test.ts                14 / 14
+  test/payment.test.ts                 7 / 7
+  test/promo.test.ts                   6 / 6
+  test/forgery.test.ts                 7 / 7
+  test/tokens.test.ts                  5 / 5
+
+### B. Les attaques, une par règle (apps/api/test/attacks.test.ts)
+Chaque test rejoue l'attaque, vérifie le code d'erreur, et exige une base identique
+avant et après (empreinte de toutes les tables). « ok » : l'attaque est refusée.
+
+témoin : l'empreinte voit une écriture
+  ok     une ligne de plus, dans n'importe quelle table, change l'empreinte
+
+règle 1 : l'identité se vérifie, le rôle ne se choisit pas (étapes 1 et 2)
+  ok     s'inscrire en se déclarant admin : 422, aucun compte créé
+  ok     deviner si un compte existe : même 401, même corps, compte connu ou non
+
+règle 2 : un jeton est signé, vérifié et expire (étapes 2 et 3)
+  ok     jeton non signé (alg "none") qui se dit admin : 401
+  ok     vrai jeton de client dont on réécrit le rôle en admin : 401
+  ok     jeton volé mais expiré : 401 TOKEN_EXPIRED
+
+règle 3 : chacun ses données (étape 4)
+  ok     changer l'id dans l'URL pour lire, payer ou lire le profil d'un autre : 404
+
+règle 4 : refus par défaut, chaque route dit à qui elle s'ouvre (étape 5)
+  ok     un client appelle la route admin, puis tente de passer une commande à « livrée » : 403
+
+règle 5 : limiter les essais de mot de passe (étape 6)
+  ok     6 mots de passe en série : 429 avec Retry-After, même le bon est refusé
+
+règle 6 : le client n'envoie que les champs et valeurs prévus (étape 7)
+  ok     rôle admin glissé dans son profil, prix à 0, quantité négative, statut inventé : 422
+
+règle 7 : une requête SQL ne se construit jamais avec du texte reçu (étape 8)
+  ok     ' OR '1'='1 et DROP TABLE dans la recherche : 0 résultat, table intacte
+
+règle 8 : aucun secret dans le code (étape 9)
+  ok     la vraie API (src/index.ts), clé venue de l'environnement : un jeton signé avec une clé du dépôt est refusé
+  ok     la vraie API sans clé, ou avec une clé courte : elle refuse de démarrer
+
+règle 9 : un jeton limité au strict nécessaire (étape 10)
+  ok     jeton partenaire : écrire 403, autre restaurant 404, révoqué 401
+
+attaques rejouées : 13 sur 9 règles (au moins 6 demandées), refusées comme attendu : 13 (attendu : toutes)

@@ -2,24 +2,88 @@
 
 API REST de livraison de repas, construite **contract-first** : le contrat OpenAPI est écrit avant le code, et le code est validé contre lui.
 
-Projet pédagogique : TP web services, M2 Full Stack (Ynov).
+Projet pédagogique : TP web services, M2 Full Stack (Ynov). Bloc 1 : l'API ; bloc 2 : sa sécurisation (comptes, jetons, rôles, anti force brute, validation, secrets, jeton partenaire).
 
 ## Démarrage rapide
 
-Prérequis : [Bun](https://bun.sh) 1.2 ou plus, [Docker](https://docs.docker.com/get-docker/), Node.js (la CLI Prisma), `curl` et `jq`.
+Prérequis : [Bun](https://bun.sh) 1.3, [Docker](https://docs.docker.com/get-docker/), Node.js (la CLI Prisma), `curl` et `jq`.
 
 ```bash
 bun install --frozen-lockfile
 bun run setup:env    # crée .env avec vos propres secrets ; base déjà là : voir « Secrets »
-bun run db:up        # PostgreSQL 18 (Docker)
+bun run db:up        # PostgreSQL 18 (Docker), port 5434
 bun run db:migrate
-bun run db:seed      # vide les tables, puis 20 restaurants et 5 000 commandes
+bun run db:seed      # vide les tables, puis 20 restaurants, 5 000 commandes et les comptes de démo
 bun run api          # http://localhost:3000
 ```
 
+## Comptes de démo et connexion
+
+Le seed crée quatre comptes, tous avec le mot de passe `DEMO_PASSWORD` de **votre** `.env` (aucun mot de passe commun n'est écrit dans le dépôt) :
+
+| Compte | Rôle |
+|---|---|
+| `client1@miamzy.test`, `client2@miamzy.test` | client |
+| `livreur@miamzy.test` | livreur (`courier`) |
+| `admin@miamzy.test` | admin |
+
+Toutes les routes, sauf l'inscription et la connexion, exigent un jeton. Se connecter, sans afficher le mot de passe :
+
 ```bash
-curl -s "http://localhost:3000/v1/orders?limit=2" | jq
+TOKEN=$(jq -n --arg p "$(grep '^DEMO_PASSWORD=' .env | cut -d= -f2-)" \
+  '{email: "client1@miamzy.test", password: $p}' \
+  | curl -s -X POST http://localhost:3000/v1/tokens -H 'content-type: application/json' -d @- \
+  | jq -r .accessToken)
+curl -s "http://localhost:3000/v1/orders?limit=2" -H "authorization: Bearer $TOKEN" | jq
 ```
+
+Le jeton dure 15 minutes (`JWT_TTL_SECONDS`). Cinq mauvais mots de passe de suite bloquent le compte un moment (429, en-tête `Retry-After`).
+
+Un nouveau compte (toujours `client`) : `POST /v1/users` avec `email`, `password` (12 caractères au moins), `firstName`, `phone`.
+
+### Jeton partenaire (lecture seule)
+
+Une application partenaire lit les commandes d'un seul restaurant. Le jeton est émis par un script local, jamais par une route :
+
+```bash
+bun run partner:issue "Stats Resto" <restaurantId>   # affiche partnerId et le jeton, une seule fois
+bun run partner:revoke <partnerId>                   # le jeton est refusé (401) dès la requête suivante
+```
+
+## Routes
+
+| Route | Ouverte à |
+|---|---|
+| `POST /v1/users` | tous (inscription) |
+| `POST /v1/tokens` | tous (connexion) |
+| `GET /v1/orders` | client (les siennes), livreur (les siennes), admin |
+| `POST /v1/orders` | client |
+| `GET /v1/orders/{id}` | client et livreur (les leurs), admin |
+| `PATCH /v1/orders/{id}` | livreur (ses livraisons) |
+| `POST /v1/orders/{id}/payments` | client (rejouable, en-tête `Idempotency-Key` obligatoire) |
+| `GET /v1/admin/orders` | admin |
+| `GET /v1/restaurants?q=` | client, livreur, admin |
+| `GET /v1/users/{id}`, `PATCH /v1/users/{id}` | soi-même seulement |
+| `GET /v1/restaurants/{id}/orders` | partenaire de ce restaurant |
+
+Paramètres, erreurs et exemples : [`contracts/openapi.yaml`](contracts/openapi.yaml). Une route oubliée dans le contrat est refusée, pas ouverte. Toutes les erreurs ont la même forme (`error.code`, `error.message`, `error.details`).
+
+## Tests
+
+```bash
+bun run test                       # tous les tests (bloc 1 et bloc 2), quelques secondes
+bun run lint && bun run typecheck
+```
+
+Une seule commande lance tout. La base `miamzy_test` est créée et migrée toute seule. Les tests vident les tables : ils refusent de tourner sur une base qui ne finit pas par `_test`. Ils n'utilisent ni les comptes de démo ni la clé de `.env` : chaque test crée ses comptes dans la base de test et signe ses jetons avec une clé propre aux tests ([`apps/api/test/helpers.ts`](apps/api/test/helpers.ts)).
+
+Les tests de sécurité sont regroupés dans [`apps/api/test/attacks.test.ts`](apps/api/test/attacks.test.ts) : une attaque par règle (jeton forgé, id d'un autre dans l'URL, route admin, mots de passe en série, champ `role` envoyé, injection SQL, clé trouvée dans le dépôt, jeton partenaire). Chacune vérifie le code d'erreur **et** que la base n'a pas bougé (empreinte de toutes les tables, avant et après). Le détail est dans [`DECISIONS.md`](DECISIONS.md), D40.
+
+```bash
+bun run test -- test/attacks.test.ts   # seulement les attaques
+```
+
+La même vérification tourne en intégration continue (`.github/workflows/ci.yml`) sur chaque pull request et sur chaque push vers `main`, avec un contrôle en plus : `api.d.ts` doit être à jour avec le contrat. En local : `bun run gen:types && git diff --exit-code -- apps/api/src/api.d.ts`.
 
 ## Secrets
 
@@ -28,31 +92,7 @@ Aucun secret n'est dans le dépôt ([`DECISIONS.md`](DECISIONS.md) D35 et D36). 
 - `bun run setup:env` crée `.env` à partir de `.env.example` et tire au hasard `DB_PASSWORD` (repris dans les deux URL de base), `DEMO_PASSWORD` et `JWT_SECRET` (64 caractères hexadécimaux). Aucune valeur n'est affichée.
 - Il refuse d'écraser un `.env` existant (code de sortie 1) : la base déjà créée garde le mot de passe de sa création. Pour changer un secret, suivre la procédure de D36.
 - **Vous avez déjà une base** (nouveau worktree ou nouveau clone, alors que le serveur PostgreSQL du port 5434 tourne déjà) : un mot de passe tiré au hasard serait refusé par ce serveur. Reprenez celui d'un `.env` existant, sans l'afficher : `bun run setup:env --db-password-from ../miamzy/.env` (chemin relatif à la racine du dépôt), puis `bun run db:migrate`, sans `db:up`. Seul `DB_PASSWORD` est repris ; `JWT_SECRET` et `DEMO_PASSWORD` sont tirés au hasard.
-- Le mot de passe des comptes de démo (`client1@miamzy.test`, `admin@miamzy.test`…) est votre `DEMO_PASSWORD`, à lire dans votre `.env`.
 - Sans `.env`, rien ne démarre : `docker compose` exige `DB_PASSWORD`, l'API exige une `JWT_SECRET` de 32 caractères au moins, le seed exige `DEMO_PASSWORD`.
-
-## Routes
-
-| Route | Rôle |
-|---|---|
-| `GET /v1/orders` | lister (curseur, 20 par défaut, 100 au maximum) |
-| `GET /v1/orders/{id}` | voir une commande |
-| `POST /v1/orders` | créer (code promo optionnel) |
-| `POST /v1/orders/{id}/payments` | payer, rejouable (en-tête `Idempotency-Key` obligatoire) |
-| `GET /v1/users/{id}` | profil public |
-
-Paramètres, erreurs et exemples : [`contracts/openapi.yaml`](contracts/openapi.yaml). Toutes les erreurs ont la même forme (`error.code`, `error.message`, `error.details`).
-
-## Tests
-
-```bash
-bun run test                       # 44 tests, environ 1 s
-bun run lint && bun run typecheck
-```
-
-La base `miamzy_test` est créée toute seule. Les tests vident les tables : ils refusent de tourner sur une base qui ne finit pas par `_test`.
-
-La même vérification tourne en intégration continue (`.github/workflows/ci.yml`) sur chaque pull request et sur chaque push vers `main`, avec un contrôle en plus : `api.d.ts` doit être à jour avec le contrat. En local : `bun run gen:types && git diff --exit-code -- apps/api/src/api.d.ts`.
 
 ## Documentation
 
@@ -66,14 +106,15 @@ La même vérification tourne en intégration continue (`.github/workflows/ci.ym
 
 ## Limites connues
 
-- Pas d'authentification (bloc 2) : les listes et les profils sont lisibles par quiconque connaît l'URL.
-- La limitation de débit est en mémoire d'un seul serveur.
+- La limitation de débit et le compteur anti force brute sont en mémoire d'un seul serveur : ils repartent de zéro au redémarrage.
+- Un jeton d'accès ne se révoque pas avant son expiration (15 minutes) ; seul le jeton partenaire est révocable.
 - Le paiement est simulé.
 
 ## Dépannage
 
 - `port is already allocated` : le port 5434 est pris. Changer le mapping dans `docker-compose.yml` et les URL de `.env`.
 - `429` pendant un script de `preuves/` : relancer l'API avec `RATE_LIMIT_CAPACITY=100000`.
+- `28P01` (mot de passe refusé par PostgreSQL) : le `DB_PASSWORD` de `.env` n'est pas celui de la base (voir « Secrets »).
 
 ## Licence
 

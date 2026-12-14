@@ -180,3 +180,27 @@ export function countingSql(real: SQL) {
   });
   return { sql: proxy as unknown as SQL, calls: () => calls };
 }
+
+/**
+ * Empreinte de TOUTE la base de test (bloc 2, étape 11, D40) : pour chaque table,
+ * son nombre de lignes et une md5 de son contenu trié. Un test d'attaque la prend
+ * avant et après : identique, rien n'a été écrit, ni dans la table visée ni ailleurs.
+ * La liste des tables est lue dans la base : une table ajoutée demain est comptée.
+ */
+export async function dbFingerprint(): Promise<Record<string, string>> {
+  const tables: { name: string }[] = await sql`
+    SELECT table_name AS name FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      AND table_name <> '_prisma_migrations'
+    ORDER BY table_name`;
+  const fingerprint: Record<string, string> = {};
+  for (const { name } of tables) {
+    // sql(name) : nom de table échappé comme identifiant, jamais collé en texte.
+    const [row] = await sql`
+      SELECT count(*)::int AS n,
+             md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS h
+      FROM ${sql(name)} t`;
+    fingerprint[name] = `${row.n} lignes, ${row.h}`;
+  }
+  return fingerprint;
+}

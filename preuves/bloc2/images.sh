@@ -58,3 +58,6 @@ section etape-9/captures.txt "F. " | render 9 3
 section etape-10/captures.txt "A. " "B. " | render 10 1
 section etape-10/captures.txt "C. " "D. " "E. " | render 10 2
 section etape-10/captures.txt "F. " "F1. " | render 10 3
+# Étape 11 : « la sortie de la commande de test » : la commande unique, puis les attaques une par une.
+section etape-11/captures.txt "A. " | render 11 1
+section etape-11/captures.txt "B. " | render 11 2
