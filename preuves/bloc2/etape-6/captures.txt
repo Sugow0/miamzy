@@ -14,7 +14,7 @@ $ curl -si -X POST http://localhost:3100/v1/tokens -H content-type: application/
 HTTP/1.1 429 Too Many Requests
 Content-Type: application/json
 Retry-After: 900
-Date: Sun, 13 Dec 2026 21:57:55 GMT
+Date: Mon, 14 Dec 2026 00:12:52 GMT
 Content-Length: 117
 
 {
@@ -26,11 +26,11 @@ Content-Length: 117
 }
 
 ### C. Le journal du serveur pendant l'attaque
-[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=1/5, échecs ip=1/20
-[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=2/5, échecs ip=2/20
-[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=3/5, échecs ip=3/20
-[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=4/5, échecs ip=4/20
-[connexion] échec compte=01a27169-1f72-7c4b-a663-d2830111dffe ip=::1 échecs compte=5/5 -> compte bloqué, échecs ip=5/20
+[connexion] échec compte=01a271e5-266b-7917-8287-ba1c5d5f41dc réseau=0:0:0::/48 échecs compte=1/5, échecs ip=1/20
+[connexion] échec compte=01a271e5-266b-7917-8287-ba1c5d5f41dc réseau=0:0:0::/48 échecs compte=2/5, échecs ip=2/20
+[connexion] échec compte=01a271e5-266b-7917-8287-ba1c5d5f41dc réseau=0:0:0::/48 échecs compte=3/5, échecs ip=3/20
+[connexion] échec compte=01a271e5-266b-7917-8287-ba1c5d5f41dc réseau=0:0:0::/48 échecs compte=4/5, échecs ip=4/20
+[connexion] échec compte=01a271e5-266b-7917-8287-ba1c5d5f41dc réseau=0:0:0::/48 échecs compte=5/5 -> compte bloqué, échecs ip=5/20
 
 lignes « [connexion] échec » : 5 (attendu : 5 pour les appels 1 à 5, le 6e est refusé avant toute vérification)
 lignes du journal contenant un mot de passe tenté (essai-faux-) : 0

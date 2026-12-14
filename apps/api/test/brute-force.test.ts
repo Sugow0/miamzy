@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { LoginGuardConfig } from "../src/login-guard";
+import {
+  createFailureCounter,
+  type LoginGuardConfig,
+} from "../src/login-guard";
+import { truncateIp } from "../src/rate-limit";
 import { type Call, client, makeApp, resetDb } from "./helpers";
 
 // Étape 6 du bloc 2 : rejouer l'incident 2, des mots de passe essayés en série.
@@ -95,7 +99,9 @@ describe("blocage d'un compte après 5 échecs (bloc 2, étape 6)", () => {
     const lines = warn.mock.calls.map((args: unknown[]) => args.join(" "));
     expect(lines).toHaveLength(5);
     expect(lines[0]).toContain("[connexion] échec");
-    expect(lines[0]).toContain("ip=198.51.100.7");
+    // IP tronquée au réseau /24 : l'adresse complète est une donnée personnelle.
+    expect(lines[0]).toContain("réseau=198.51.100.0/24");
+    for (const line of lines) expect(line).not.toContain("198.51.100.7");
     expect(lines[4]).toContain("échecs compte=5/5 -> compte bloqué,");
     for (const line of lines) {
       expect(line).not.toContain("secret-tente");
@@ -161,5 +167,59 @@ describe("la limite du TP 1 ne suffit pas pour la connexion (bloc 2, étape 6)",
     // La limite globale, elle, ne se déclenche qu'au 61e appel : seule, elle
     // aurait laissé vérifier 60 mots de passe en rafale, puis 1 par seconde.
     expect(codes[60]).toBe("RATE_LIMITED");
+  });
+});
+
+describe("contournements relevés par la revue de la PR #19", () => {
+  test("20 essais en parallèle sur un compte : 5 vérifiés (401), 15 refusés (429)", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => login(`essai parallèle ${i}`)),
+    );
+    const statuses = results.map((r) => r.status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(15);
+  });
+
+  test("X-Forwarded-For forgé : seule la dernière entrée (ajoutée par le proxy) compte", async () => {
+    // L'attaquant invente une IP à chaque essai ; le proxy ajoute la vraie à la fin.
+    for (let i = 1; i <= 20; i++) {
+      await login(
+        "motdepasse123",
+        `cible${i}@example.test`,
+        `10.0.0.${i}, 203.0.113.9`,
+      );
+    }
+    const blocked = await login(PASSWORD, EMAIL, "10.0.0.99, 203.0.113.9");
+    expect(blocked.status).toBe(429);
+  });
+
+  test("du texte à la place d'une IP n'entre ni dans les compteurs ni dans le journal", async () => {
+    const forged = "1.2.3.4 échecs compte=0/5 [connexion] faux";
+    await login("mauvais", EMAIL, forged);
+    const line = warn.mock.calls.map((a: unknown[]) => a.join(" ")).join("\n");
+    expect(line).not.toContain("[connexion] faux");
+    expect(line).toContain("réseau=inconnue");
+  });
+
+  test("un blocage plus long que la fenêtre n'est pas levé par un échec tardif", () => {
+    let t = 0;
+    const counter = createFailureCounter({
+      max: 5,
+      windowMs: 15 * MINUTE,
+      lockMs: 30 * MINUTE,
+      maxKeys: 10,
+      now: () => t,
+    });
+    for (let i = 0; i < 5; i++) counter.fail("nina");
+    t += 16 * MINUTE;
+    counter.fail("nina");
+    expect(counter.lockedFor("nina")).toBe(14 * 60);
+  });
+
+  test("les IP sont tronquées au réseau pour le journal", () => {
+    expect(truncateIp("198.51.100.7")).toBe("198.51.100.0/24");
+    expect(truncateIp("2001:db8:abcd:12::1")).toBe("2001:db8:abcd::/48");
+    expect(truncateIp("::1")).toBe("0:0:0::/48");
+    expect(truncateIp("unknown")).toBe("inconnue");
   });
 });

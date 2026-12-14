@@ -24,6 +24,15 @@ export const LOGIN_GUARD_DEFAULTS: LoginGuardConfig = {
 
 type Entry = { failures: number; firstFailureAt: number; lockedUntil: number };
 
+type Counted = { failures: number; locked: boolean };
+/** Un essai compté d'avance, sur le compte et sur l'IP. */
+export type Attempt = {
+  account: Counted;
+  ip: Counted;
+  maxAccount: number;
+  maxIp: number;
+};
+
 /**
  * Compte les échecs d'une clé (un compte, une adresse IP) et la bloque quand
  * le seuil est atteint. Fenêtre fixe qui commence au premier échec : « 5 échecs
@@ -51,10 +60,16 @@ export function createFailureCounter(options: {
   function fail(key: string): { failures: number; locked: boolean } {
     const t = now();
     const known = entries.get(key);
+    // Fenêtre écoulée : le comptage repart, mais un blocage encore en cours est
+    // conservé (sinon un échec tardif lèverait le blocage avant son terme).
     const entry: Entry =
       known && t - known.firstFailureAt < windowMs
         ? known
-        : { failures: 0, firstFailureAt: t, lockedUntil: 0 };
+        : {
+            failures: 0,
+            firstFailureAt: t,
+            lockedUntil: known?.lockedUntil ?? 0,
+          };
     entry.failures += 1;
     const failures = entry.failures;
     const locked = failures >= max;
@@ -79,7 +94,19 @@ export function createFailureCounter(options: {
     entries.delete(key);
   }
 
-  return { lockedFor, fail, reset, max };
+  /** Rend l'essai compté d'avance par fail() quand il a finalement réussi. */
+  function undo(key: string, lockedByIt: boolean) {
+    const entry = entries.get(key);
+    if (!entry) return;
+    if (lockedByIt) {
+      entry.lockedUntil = 0;
+      entry.failures = max - 1;
+    } else {
+      entry.failures = Math.max(0, entry.failures - 1);
+    }
+  }
+
+  return { lockedFor, fail, reset, undo, max };
 }
 
 export function createLoginGuard(partial: Partial<LoginGuardConfig> = {}) {
@@ -102,12 +129,15 @@ export function createLoginGuard(partial: Partial<LoginGuardConfig> = {}) {
   });
 
   return {
-    /** 429 si le compte OU l'adresse IP est bloqué. À appeler AVANT de vérifier le mot de passe. */
-    assertAllowed(account: string, ip: string) {
+    /**
+     * À appeler AVANT toute attente (requête SQL, Argon2) : 429 si le compte ou
+     * l'IP est bloqué, sinon l'essai est compté tout de suite comme un échec.
+     * Contrôler et compter dans le même tour de boucle empêche 500 requêtes
+     * parallèles de passer toutes avant que le premier échec soit noté.
+     */
+    attempt(account: string, ip: string): Attempt {
       const seconds = Math.max(accounts.lockedFor(account), ips.lockedFor(ip));
       if (seconds > 0) throw loginLocked(seconds);
-    },
-    failure(account: string, ip: string) {
       return {
         account: accounts.fail(account),
         ip: ips.fail(ip),
@@ -116,12 +146,14 @@ export function createLoginGuard(partial: Partial<LoginGuardConfig> = {}) {
       };
     },
     /**
-     * Seul le compteur du compte repart à zéro. Celui de l'IP, non : sinon un
-     * attaquant intercalerait une connexion à son propre compte toutes les
+     * L'essai a réussi : le compteur du compte repart à zéro. Celui de l'IP rend
+     * seulement le point compté d'avance : le remettre à zéro laisserait un
+     * attaquant intercaler une connexion à son propre compte toutes les
      * 19 tentatives pour ne jamais être bloqué.
      */
-    success(account: string) {
+    success(account: string, ip: string, attempt: Attempt) {
       accounts.reset(account);
+      ips.undo(ip, attempt.ip.locked);
     },
   };
 }

@@ -749,11 +749,11 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 **Choix (groupe) :** **5 échecs** sur un même compte en **15 minutes** bloquent la connexion à ce compte pendant **15 minutes**.
 - Le 6e appel reçoit **429 `LOGIN_LOCKED`** avec `Retry-After` (secondes restantes : 900 juste après le blocage, 300 dix minutes plus tard).
-- **Pendant le blocage, même le bon mot de passe est refusé.** Le contrôle se fait **avant** la vérification du mot de passe (`guard.assertAllowed(account)` dans `src/routes/tokens.ts`) : sinon une réponse 201 au milieu des 429 dirait à l'attaquant qu'il a trouvé.
+- **Pendant le blocage, même le bon mot de passe est refusé.** Le contrôle se fait **avant** la vérification du mot de passe (`guard.attempt(account, ip)` dans `src/routes/tokens.ts`, qui contrôle le blocage puis compte l'essai d'avance, avant tout `await` : voir la revue ci-dessous) : sinon une réponse 201 au milieu des 429 dirait à l'attaquant qu'il a trouvé.
 - Une connexion réussie remet le compteur du compte à zéro. À la fin d'un blocage, le compte a de nouveau 5 essais.
-- Fenêtre fixe qui commence au premier échec (`src/login-guard.ts`) : 4 échecs puis un 5e 16 minutes plus tard ne bloquent pas. Proposition de l'agent, le groupe avait fixé le seuil et la durée, pas la façon de compter.
+- Fenêtre fixe qui commence au premier échec (`src/login-guard.ts`) : 4 échecs puis un 5e 16 minutes plus tard ne bloquent pas. Proposition de l'agent, le groupe avait fixé le seuil et la durée, pas la façon de compter. **Limite (relevée en revue) :** à cheval sur deux fenêtres, 4 échecs en fin de fenêtre puis 4 au début de la suivante passent : 8 essais en quelques minutes au pire, au lieu de 5. Une fenêtre glissante (garder la date de chaque échec) l'éviterait ; écartée pour rester simple, le plafond réel reste de l'ordre de 10 essais par quart d'heure.
 - **Clé du compte : l'e-mail tapé, qu'il existe ou non.** Un e-mail inconnu se bloque comme un vrai : sinon, « bloqué après 5 essais » contre « jamais bloqué » révélerait quels comptes existent (même raison que le corps identique en D18).
-- **Journal :** chaque échec écrit une ligne `[connexion] échec compte=<id ou inconnu> ip=<adresse> échecs=n/5`, avec `-> compte bloqué` au 5e. Ni le mot de passe tenté, ni l'e-mail tapé : un utilisateur tape parfois son mot de passe dans le champ e-mail. L'id du compte suffit pour enquêter. Proposition de l'agent, à valider par le groupe.
+- **Journal :** chaque échec écrit une ligne `[connexion] échec compte=<id ou inconnu> réseau=<IP tronquée> échecs compte=n/5, échecs ip=m/20`, avec `-> compte bloqué` ou `-> ip bloquée` au seuil. Ni le mot de passe tenté, ni l'e-mail tapé (un utilisateur tape parfois son mot de passe dans le champ e-mail), ni l'IP complète : elle est tronquée au réseau (/24 en IPv4, /48 en IPv6), parce que la règle du projet interdit les données personnelles dans les journaux. L'id du compte et le réseau suffisent pour enquêter. Proposition de l'agent, à valider par le groupe.
 
 **Parce que :**
 - 5 essais suffisent à un humain qui se trompe (faute de frappe, majuscule) ; un attaquant ne teste plus que 5 mots de passe par quart d'heure, soit 480 par jour et par compte, contre des millions sans limite.
@@ -766,13 +766,19 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 **Vérifié** (`test/brute-force.test.ts`, 7 tests, horloge injectée : aucun test n'attend 15 vraies minutes) : 5 × 401 puis 429 `LOGIN_LOCKED` et `Retry-After: 900` ; bon mot de passe 10 min plus tard → 429, `Retry-After: 300`, aucun jeton ; 15 min plus tard → 201 ; une réussite remet le compteur à zéro ; des échecs étalés sur plus de 15 minutes ne bloquent pas ; un e-mail inconnu se bloque pareil ; 5 lignes de journal, la 5e « échecs=5/5 -> compte bloqué », aucune ne contient le mot de passe ni l'e-mail tapés.
 
-**Sabotage** (sur une copie de sauvegarde) : retirer `guard.assertAllowed(account)`. Résultat : exactement 3 tests rouges, ceux qui attendent le 429 (le 6e appel, le bon mot de passe pendant le blocage, l'e-mail inconnu). Les autres restent verts : le compteur continue de compter, seul le refus a disparu.
+**Sabotage** (sur une copie de sauvegarde) : retirer le contrôle du blocage (alors `guard.assertAllowed(account)`, aujourd'hui dans `guard.attempt`). Résultat : exactement 3 tests rouges, ceux qui attendent le 429 (le 6e appel, le bon mot de passe pendant le blocage, l'e-mail inconnu). Les autres restent verts : le compteur continue de compter, seul le refus a disparu.
 
 **Limites assumées :**
 - **Déni de service ciblé :** n'importe qui peut bloquer le compte d'un autre 15 minutes avec 5 mauvais mots de passe. C'est le prix d'un blocage par compte ; le blocage reste court, et le journal montre d'où viennent les essais.
 - Compteurs en mémoire du processus, comme le limiteur (D10) : un redémarrage les remet à zéro, et plusieurs serveurs ont chacun les leurs. En production : Redis, ou une table.
 - La mémoire est bornée à 100 000 comptes suivis : au-delà, les plus anciens sont oubliés. Un attaquant qui essaie 100 000 e-mails différents peut faire oublier le compteur d'un compte. La limite par IP (D28) rend cela coûteux.
-- L'adresse IP est une donnée personnelle (RGPD) : le journal de sécurité est un intérêt légitime, mais il faut une durée de conservation (non définie ici).
+- L'adresse IP est une donnée personnelle (RGPD) : le journal n'en garde que le réseau tronqué ; les compteurs, en mémoire, gardent l'adresse complète le temps de la fenêtre.
+
+**Revue de code de la PR #19 (corrections avant fusion) :**
+- **Des requêtes parallèles passaient toutes** : le blocage était contrôlé avant deux `await` (lecture SQL, Argon2) et l'échec compté après ; 500 requêtes simultanées voyaient toutes un compteur vide. `guard.attempt` contrôle et compte l'essai **dans le même tour de boucle**, avant le premier `await` ; une réussite rend ensuite le point pris à l'IP (`undo`) et remet le compte à zéro. Testé : 20 essais en parallèle → exactement 5 × 401 et 15 × 429. Sabotage : remettre une attente entre le contrôle et le comptage fait échouer exactement ce test.
+- **`X-Forwarded-For` contournable et journal falsifiable** : voir D28 (dernière entrée, IP valide seulement). Testé ; sabotage : relire la première entrée fait échouer exactement le test « X-Forwarded-For forgé ».
+- **Un échec tardif pouvait lever un blocage** quand la fenêtre de comptage repartait (si le blocage dure plus que la fenêtre) : le blocage en cours est conservé. Testé sur le compteur seul (blocage de 30 min, fenêtre de 15).
+- **IP complète dans le journal** contraire à la règle du projet : tronquée au réseau (`truncateIp`, testé).
 
 ## D28 – Compter par compte, par IP, ou les deux (bloc 2, étape 6)
 **Question de l'énoncé : comptez-vous les échecs par compte, par adresse IP, ou les deux ?**
@@ -786,7 +792,7 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 - Un appel est refusé si le compte **ou** l'IP est bloqué ; `Retry-After` donne la plus longue des deux attentes.
 - Une connexion réussie remet à zéro le compteur du **compte**, pas celui de l'**IP** : sinon un attaquant intercalerait une connexion à son propre compte toutes les 19 tentatives pour ne jamais être bloqué.
-- L'IP est lue comme pour le limiteur du TP 1 (`clientKey`, D10) : `X-Forwarded-For` seulement si `TRUST_PROXY=true`, sinon l'adresse de la connexion. Un client ne peut donc pas s'inventer une IP neuve à chaque essai en écrivant l'en-tête lui-même.
+- L'IP est lue comme pour le limiteur du TP 1 (`clientKey`, D10) : `X-Forwarded-For` seulement si `TRUST_PROXY=true`, sinon l'adresse de la connexion. **Corrigé en revue :** la première version prenait la **première** entrée de l'en-tête, celle que le client écrit lui-même ; un proxy courant (nginx `$proxy_add_x_forwarded_for`) **ajoute** l'IP réelle à la fin au lieu de remplacer l'en-tête, donc l'attaquant s'inventait une IP neuve à chaque essai. On prend maintenant la **dernière** entrée (ajoutée par notre proxy), et seulement si c'est une IP valide (`isIP`) : du texte à la place d'une IP ne peut plus falsifier le journal ni créer une clé neuve. Cela vaut aussi pour le limiteur du TP 1, qui utilise la même fonction. Hypothèse : un seul proxy de confiance devant l'API.
 - Seuil IP plus haut (20) : plusieurs personnes peuvent partager une IP (wifi d'un campus, d'une entreprise), et chacune a droit à ses fautes de frappe.
 
 **Écarté :**
@@ -796,7 +802,7 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 **Vérifié** (`test/brute-force.test.ts`, 4 tests de plus, 101 au total) : 20 échecs depuis une IP sur 20 comptes différents → le 21e appel est refusé (429, `Retry-After: 900`) **même sur le bon compte avec le bon mot de passe** ; une autre IP n'est pas touchée ; 5 échecs sur un compte depuis 5 IP différentes → le compte est bloqué pour une 6e IP ; se connecter à son propre compte au 19e échec ne remet pas le compteur de l'IP à zéro.
 
-**Sabotage** (sur une copie de sauvegarde) : ignorer le blocage par IP dans `assertAllowed`. Résultat : exactement 2 tests rouges, « le 21e appel est bloqué » et « ne remet pas le compteur de l'IP à zéro ». Les 2 autres tests de la section restent verts, et c'est attendu : l'un vérifie qu'une autre IP **n'est pas** bloquée, l'autre que le blocage par **compte** tient.
+**Sabotage** (sur une copie de sauvegarde) : ignorer le blocage par IP (alors dans `assertAllowed`, aujourd'hui dans `attempt`). Résultat : exactement 2 tests rouges, « le 21e appel est bloqué » et « ne remet pas le compteur de l'IP à zéro ». Les 2 autres tests de la section restent verts, et c'est attendu : l'un vérifie qu'une autre IP **n'est pas** bloquée, l'autre que le blocage par **compte** tient.
 
 **Limites assumées :**
 - Derrière un proxy, `TRUST_PROXY=true` est indispensable : sinon toutes les requêtes ont l'IP du proxy, et 20 fautes de frappe de 20 personnes bloquent tout le monde.

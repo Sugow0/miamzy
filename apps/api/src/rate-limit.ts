@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { Context, MiddlewareHandler } from "hono";
 import { getConnInfo } from "hono/bun";
 import { ApiError } from "./errors";
@@ -70,8 +71,15 @@ export function createRateLimiter(config: RateLimitConfig) {
 
 export function clientKey(c: Context, trustProxy: boolean): string {
   if (trustProxy) {
-    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
-    if (forwarded) return forwarded;
+    // La DERNIÈRE entrée : celle que notre proxy ajoute. Les précédentes viennent
+    // du client, qui peut écrire ce qu'il veut (une IP neuve à chaque essai, ou
+    // du texte destiné à falsifier un journal). On n'accepte qu'une vraie IP.
+    const forwarded = c.req
+      .header("x-forwarded-for")
+      ?.split(",")
+      .at(-1)
+      ?.trim();
+    if (forwarded && isIP(forwarded)) return forwarded;
   }
   try {
     return getConnInfo(c).remote.address ?? "unknown";
@@ -99,4 +107,24 @@ export function rateLimit(
     }
     await next();
   };
+}
+
+/**
+ * Adresse tronquée pour les journaux (IPv4 en /24, IPv6 en /48) : assez pour
+ * repérer une attaque qui vient d'un même réseau, sans conserver l'adresse
+ * complète, qui est une donnée personnelle (RGPD).
+ */
+export function truncateIp(address: string): string {
+  if (isIP(address) === 4)
+    return `${address.split(".").slice(0, 3).join(".")}.0/24`;
+  if (isIP(address) === 6) {
+    const [head = "", tail = ""] = address.split("::");
+    const left = head ? head.split(":") : [];
+    const right = tail ? tail.split(":") : [];
+    const groups = address.includes("::")
+      ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right]
+      : left;
+    return `${groups.slice(0, 3).join(":")}::/48`;
+  }
+  return "inconnue";
 }

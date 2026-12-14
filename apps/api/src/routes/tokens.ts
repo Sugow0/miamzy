@@ -6,7 +6,7 @@ import { ApiError } from "../errors";
 import { type Env, publicOperation, readBody } from "../http";
 import type { LoginGuard } from "../login-guard";
 import { hashPassword, verifyPassword } from "../passwords";
-import { clientKey } from "../rate-limit";
+import { clientKey, truncateIp } from "../rate-limit";
 
 type Token = components["schemas"]["Token"];
 type CreateTokenRequest = components["schemas"]["CreateTokenRequest"];
@@ -48,9 +48,10 @@ export function tokensRoutes(
       // Clé de l'IP : arrête celui qui essaie un mot de passe courant sur
       // beaucoup de comptes différents, 4 essais chacun (D28).
       const ip = clientKey(c, trustProxy);
-      // Avant toute vérification : pendant un blocage, même le bon mot de passe
-      // est refusé, sinon l'attaquant saurait quand il a trouvé.
-      guard.assertAllowed(account, ip);
+      // Avant toute vérification ET toute attente : pendant un blocage, même le
+      // bon mot de passe est refusé (sinon l'attaquant saurait qu'il a trouvé),
+      // et l'essai est compté avant le premier await (requêtes parallèles).
+      const attempt = guard.attempt(account, ip);
 
       const [user]: { id: string; role: Role; password_hash: string }[] =
         await sql`
@@ -63,16 +64,16 @@ export function tokensRoutes(
       );
       // Même erreur, même corps, compte inconnu ou mauvais mot de passe.
       if (!user || !ok) {
-        const counted = guard.failure(account, ip);
         // Journal de sécurité : ni le mot de passe tenté, ni l'e-mail tapé (un
-        // utilisateur tape parfois son mot de passe dans le champ e-mail).
-        // L'id du compte suffit pour enquêter ; « inconnu » sinon.
+        // utilisateur tape parfois son mot de passe dans le champ e-mail), ni
+        // l'IP complète (donnée personnelle). L'id du compte suffit pour
+        // enquêter ; « inconnu » sinon.
         console.warn(
-          `[connexion] échec compte=${user ? user.id : "inconnu"} ip=${ip} échecs compte=${counted.account.failures}/${counted.maxAccount}${counted.account.locked ? " -> compte bloqué" : ""}, échecs ip=${counted.ip.failures}/${counted.maxIp}${counted.ip.locked ? " -> ip bloquée" : ""}`,
+          `[connexion] échec compte=${user ? user.id : "inconnu"} réseau=${truncateIp(ip)} échecs compte=${attempt.account.failures}/${attempt.maxAccount}${attempt.account.locked ? " -> compte bloqué" : ""}, échecs ip=${attempt.ip.failures}/${attempt.maxIp}${attempt.ip.locked ? " -> ip bloquée" : ""}`,
         );
         throw invalidCredentials();
       }
-      guard.success(account);
+      guard.success(account, ip, attempt);
 
       // Le jeton ne contient que l'identité, le rôle et les dates (D18) :
       // il est lisible par quiconque l'intercepte.
