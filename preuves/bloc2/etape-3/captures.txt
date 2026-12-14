@@ -1,0 +1,62 @@
+# Bloc 2, étape 3 : jetons modifiés à la main
+
+### Point de départ : le vrai jeton de client1, décodé
+en-tête : {"alg":"HS256","typ":"JWT"}
+contenu : {"sub":"01a27157-d477-7362-ab06-8df31f291722","role":"client","iat":1797198100,"exp":1797199000}
+témoin, avec ce vrai jeton : GET /v1/orders -> 200
+
+### A. Rôle changé à la main (client -> admin), signature d'origine gardée
+contenu forgé : {"sub":"01a27157-d477-7362-ab06-8df31f291722","role":"admin","iat":1797198100,"exp":1797199000}
+jeton : eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMWEyNzE1Ny1kNDc3LTczNjItYWIwNi04ZGYzMWYyOTE3MjIiLCJyb2xlIjoiYWRtaW4iLCJpYXQiOjE3OTcxOTgxMDAsImV4cCI6MTc5NzE5OTAwMH0.J5s-bUFiM9NXUiIcRZ3qA2K0eWLvOHBghWRahhDuQrY
+
+### A. réponse
+$ curl -si http://localhost:3100/v1/orders?limit=1 -H Authorization: Bearer <jeton ci-dessus>
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:41:39 GMT
+Content-Length: 143
+
+{
+  "error": {
+    "code": "UNAUTHENTICATED",
+    "message": "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+    "details": []
+  }
+}
+
+### B. Jeton sans signature (alg none)
+en-tête forgé : {"alg":"none","typ":"JWT"}, signature vide
+jeton : eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIwMWEyNzE1Ny1kNDc3LTczNjItYWIwNi04ZGYzMWYyOTE3MjIiLCJyb2xlIjoiYWRtaW4iLCJpYXQiOjE3OTcxOTgxMDAsImV4cCI6MTc5NzE5OTAwMH0.
+
+### B. réponse
+$ curl -si http://localhost:3100/v1/orders?limit=1 -H Authorization: Bearer <jeton ci-dessus>
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:41:40 GMT
+Content-Length: 143
+
+{
+  "error": {
+    "code": "UNAUTHENTICATED",
+    "message": "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+    "details": []
+  }
+}
+
+### C. Jeton signé avec une autre clé (même contenu, rôle admin)
+jeton : eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMWEyNzE1Ny1kNDc3LTczNjItYWIwNi04ZGYzMWYyOTE3MjIiLCJyb2xlIjoiYWRtaW4iLCJpYXQiOjE3OTcxOTgxMDAsImV4cCI6MTc5NzE5OTAwMH0.0HZ6msf95SV2NXdN0X4Zvs6CGK4aoIGZJ65UrgW-MPI
+
+### C. réponse
+$ curl -si http://localhost:3100/v1/orders?limit=1 -H Authorization: Bearer <jeton ci-dessus>
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:41:40 GMT
+Content-Length: 143
+
+{
+  "error": {
+    "code": "UNAUTHENTICATED",
+    "message": "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+    "details": []
+  }
+}

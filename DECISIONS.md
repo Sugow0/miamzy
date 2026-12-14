@@ -527,3 +527,54 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 - Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.
 
 **Preuve de l'étape 2** (`preuves/bloc2/etape-2/`, API lancée avec `JWT_TTL_SECONDS=2`) : connexion → 201, jeton `HS256` dont le contenu décodé est `{sub, role, iat, exp}` ; mauvais mot de passe et compte inexistant → 401 `INVALID_CREDENTIALS`, corps identiques ; les 5 routes du TP 1 sans jeton → 401 ; un jeton neuf → 200, puis 401 `TOKEN_EXPIRED` 3 secondes plus tard. Les captures de connexion utilisent un compte de preuve au mot de passe jetable : `DEMO_PASSWORD` n'apparaît dans aucune sortie (`preuves/bloc2/lib.sh` le lit sans l'afficher).
+
+## D20 – Le code vérifie le jeton, il ne le lit pas (bloc 2, étape 3)
+**Question de l'énoncé : votre code lit-il le jeton, ou le vérifie-t-il ? Cherchez la ligne.**
+
+**Réponse :** il le **vérifie**. La seule ligne qui ouvre un jeton est `apps/api/src/auth.ts`, dans `verifyAccessToken` :
+
+```ts
+payload = await verify(token, config.secret, ALG); // ALG = "HS256"
+```
+
+`verify` contrôle que le jeton a 3 parties et que l'en-tête annonce bien `HS256`, vérifie `exp`, `iat` et `nbf`, puis recalcule la signature HMAC avec **notre** clé et la compare à celle du jeton (ordre lu dans le code de `hono` 4.13.19 : les dates passent **avant** la signature, d'où la revérification de la signature avant de répondre `TOKEN_EXPIRED`, voir la revue de la PR #15 en D19). Le contenu n'est utilisé qu'**après** ces contrôles, puis sa forme est revérifiée (`sub` est un UUID, `role` est l'un des trois rôles). Recherche dans `src/` : aucun `decode(` ni `atob(` sur un jeton ; `decode` n'est utilisé que dans les tests, pour fabriquer des jetons falsifiés.
+
+**La différence avec le cas 3 du cours :** `JSON.parse(atob(token.split('.')[1]))` **lit** la partie du milieu et ignore la troisième (la signature). N'importe qui peut alors réécrire `"role": "membre"` en `"role": "coach"`, réencoder en base64 et être cru sur parole. Lire et vérifier ne sont pas le même verbe.
+
+**Vérifié** (`test/forgery.test.ts`) :
+- rôle réécrit à la main (`client` → `admin`) en gardant la signature d'origine → 401 ;
+- identité réécrite (`sub` d'un autre compte) → 401 ;
+- jeton bien formé signé avec une autre clé → 401 ;
+- **témoin** : le même contenu signé avec la bonne clé → 200 (les refus ne viennent pas d'un jeton mal fabriqué par le test).
+
+**Sabotage** (fait à la main, fichier restauré par git) : remplacer `verify(...)` par `decode(token).payload`, c'est-à-dire « lire au lieu de vérifier ». Résultat : 4 tests rouges sur 69, exactement les 3 tests de falsification ci-dessus et le test du jeton expiré (`decode` ne regarde pas non plus `exp`). Aucun test sans rapport n'a cassé. Le sabotage sera rejoué par script à l'étape 11.
+
+**Limite assumée :** la sécurité repose entièrement sur le secret de la clé (`JWT_SECRET`). Une clé courte ou fuitée permet de signer de vrais faux jetons : longueur et absence de fuite sont traitées à l'étape 9.
+
+## D21 – Un jeton sans signature est refusé (bloc 2, étape 3)
+**Question de l'énoncé : que fait votre API d'un jeton sans signature ?**
+
+**Réponse :** elle le refuse en **401 `UNAUTHENTICATED`**, comme tout autre jeton invalide, sans dire pourquoi. Trois formes de « jeton sans signature » sont testées :
+
+| Jeton forgé | Ce que tente l'attaquant | Refusé par |
+|---|---|---|
+| En-tête `{"alg":"none"}` (et `None`, `NONE`), signature vide | Faire croire que le jeton n'a pas besoin de signature | `hono/jwt` : `none` n'est pas un algorithme accepté (`JwtHeaderInvalid`) |
+| En-tête `HS256` gardé, signature vide (`a.b.`) | Garder un en-tête crédible sans signer | La signature recalculée ne correspond pas |
+| En-tête `HS256` gardé, signature et dernier point retirés (`a.b`) | Idem | Format refusé avant tout calcul : 3 parties attendues |
+
+**Revue de code de la PR #16 (corrections avant fusion) :** le témoin signait le rôle `client` alors que les faux jetons portent `admin` : il ne prouvait pas que leur 401 vient de la signature et non du rôle. Il signe maintenant exactement le même contenu (`admin`). Les tests « identité changée », « signature retirée » et « HS512 » vérifient aussi le code `UNAUTHENTICATED`, plus seulement le statut 401. L'ordre des contrôles de `verify` (D20) et la raison du refus de `a.b` (tableau ci-dessus) sont corrigés d'après le code de `hono`.
+| Signé avec **notre** clé mais en `HS512` | Changer d'algorithme (confusion d'algorithme) | Notre code : l'algorithme attendu est fixé à `HS256` (D17) |
+
+**Parce que :** la vulnérabilité historique `alg: none` venait de bibliothèques qui lisaient l'algorithme **dans le jeton** et acceptaient « aucun ». Notre code ne lit jamais l'algorithme dans le jeton : il impose `HS256`.
+
+**Vérifié** (`test/forgery.test.ts`, 3 tests de plus, 72 au total) : les 3 variantes `none`, les 2 jetons sans signature et le jeton HS512 → 401.
+
+**Sabotage** (fait à la main, fichier restauré par git) : faire confiance à l'algorithme annoncé par le jeton (`verify(jeton, clé, decode(jeton).header.alg)`). Résultat : 1 test rouge sur 72, exactement celui du HS512. Les variantes `none` restent refusées même sabotées, parce que `hono/jwt` n'implémente pas `none` : c'est la bibliothèque qui protège ici, pas notre code. On l'écrit plutôt que de s'en attribuer le mérite.
+
+**Erreur commise et corrigée :** la première version du sabotage importait `decodeHeader`, que `hono/jwt` n'exporte pas. Tous les fichiers de test ont planté au chargement (« 0 pass, 12 fail ») : un faux résultat qui aurait pu passer pour une preuve. Seule la lecture de l'erreur l'a montré (même piège qu'en D12).
+
+**Limite assumée :** la protection contre `none` dépend en partie de `hono/jwt` (version épinglée 4.13.19). Une mise à jour de la bibliothèque doit être suivie des tests de ce fichier.
+
+**Preuve de l'étape 3** (`preuves/bloc2/etape-3/`, rejouable) : à partir du vrai jeton de `client1` (témoin : 200), trois jetons forgés contre l'API qui tourne : rôle réécrit en `admin` avec la signature d'origine → 401 ; `alg: none` sans signature → 401 ; même contenu signé avec une autre clé → 401. Les jetons affichés sont ceux d'un compte de démo local et expirent 15 minutes après la capture.
+
+**Erreur de la première capture :** le contenu forgé finissait par un saut de ligne ajouté par `jq` avant l'encodage base64. Le refus restait juste (la signature ne correspond pas dans tous les cas), mais le jeton montré n'était pas celui qu'un attaquant fabriquerait. Corrigé (`jq -j`), capture rejouée.
