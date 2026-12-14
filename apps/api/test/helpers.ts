@@ -29,7 +29,7 @@ let defaultToken: string | null = null;
 
 export async function resetDb() {
   defaultToken = null;
-  await sql`TRUNCATE payments, order_items, orders, dishes, restaurants, users, promo_codes`;
+  await sql`TRUNCATE payments, order_items, orders, dishes, partners, restaurants, users, promo_codes`;
 }
 
 export type World = {

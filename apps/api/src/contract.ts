@@ -6,7 +6,7 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import { parse } from "yaml";
-import { ROLES } from "./auth";
+import { ROLES, SCOPES } from "./auth";
 import { ApiError, type ErrorDetail } from "./errors";
 import { issueFor } from "./messages";
 
@@ -29,6 +29,26 @@ export function checkRoles(operationId: string, value: unknown): string[] {
   }
   return value;
 }
+
+/**
+ * `x-scopes` (2.5.0, D38) : absent, ou une liste NON VIDE de portées connues. Une
+ * faute de frappe (`order:read`) fermerait la route au partenaire ; une liste vide
+ * ne voudrait rien dire. Dans les deux cas l'API refuse de démarrer, comme pour
+ * `x-roles`.
+ */
+export function checkScopes(operationId: string, value: unknown): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    !value.every((s) => (SCOPES as readonly unknown[]).includes(s))
+  ) {
+    throw new Error(
+      `${operationId} : x-scopes doit être une liste non vide parmi ${SCOPES.join(", ")} (reçu : ${JSON.stringify(value)}).`,
+    );
+  }
+  return value;
+}
 type Ref = { $ref: string };
 type Parameter = {
   name: string;
@@ -43,6 +63,7 @@ type Operation = {
   operationId: string;
   security?: unknown[];
   "x-roles"?: string[];
+  "x-scopes"?: string[];
   parameters?: (Parameter | Ref)[];
   requestBody?: { content: { "application/json": { schema: JsonSchema } } };
   responses: Record<string, ResponseObject | Ref>;
@@ -101,6 +122,7 @@ const strictAjv = makeAjv({ coerce: false });
 type OperationInfo = {
   isPublic: boolean;
   roles: string[];
+  scopes: string[];
   paramValidator: ValidateFunction;
   aliases: Map<string, string>;
   paramSpecs: Parameter[];
@@ -131,6 +153,8 @@ for (const methods of Object.values(spec.paths)) {
       isPublic: Array.isArray(op.security) && op.security.length === 0,
       // Rôles autorisés (2.1.0). Absent = aucun : voir operation() dans http.ts.
       roles: checkRoles(op.operationId, op["x-roles"]),
+      // Portées acceptées (2.5.0). Absent = aucune : un jeton limité n'y entre pas.
+      scopes: checkScopes(op.operationId, op["x-scopes"]),
       paramSpecs,
       aliases,
       paramValidator: paramsAjv.compile({
@@ -159,6 +183,10 @@ function operationInfo(operationId: string): OperationInfo {
 /** Rôles autorisés par le contrat pour une opération privée (`x-roles`). */
 export const allowedRoles = (operationId: string) =>
   operationInfo(operationId).roles;
+
+/** Portées acceptées par le contrat pour une opération (`x-scopes`, D38). */
+export const allowedScopes = (operationId: string) =>
+  operationInfo(operationId).scopes;
 
 /** Vrai si le contrat déclare l'opération publique (`security: []`). */
 export const isPublicOperation = (operationId: string) =>

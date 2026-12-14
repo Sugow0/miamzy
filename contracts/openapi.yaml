@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 2.4.0
+  version: 2.5.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -17,8 +17,23 @@ info:
       autorisés (`client`, `courier`, `admin`). Un autre rôle reçoit 403. Une
       opération privée sans `x-roles` est refusée au démarrage de l'API : une
       route nouvelle est fermée tant qu'on n'a pas dit à qui elle s'ouvre.
+    - Portées (2.5.0) : une opération privée ouverte à un jeton limité déclare
+      dans `x-scopes` les portées qu'elle accepte (`orders:read`). Parmi les
+      opérations privées, un jeton qui porte une portée (jeton partenaire)
+      n'atteint QUE celles qui la déclarent ; une opération qui déclare
+      `x-scopes` exige un jeton qui porte l'une d'elles. Sinon : 403
+      `FORBIDDEN`. Les opérations publiques (`security: []`) ne lisent aucun
+      jeton : la règle ne s'y applique pas.
 
     Historique :
+    - 2.5.0 (additif) : jeton partenaire en lecture seule (rôle `partner`,
+      portée `orders:read`, un seul restaurant), émis hors de l'API par un
+      script d'administration. Nouvelle route `GET /v1/restaurants/{id}/orders`
+      (schéma `PartnerOrder`, sans identifiant de client ni de livreur).
+      Extension `x-scopes`. Nouvelle erreur 401 `TOKEN_REVOKED` (accès du
+      partenaire retiré). 403 déclaré sur `GET /v1/orders`, `GET /v1/orders/{id}`,
+      `GET /v1/users/{id}` et `GET /v1/restaurants`, qu'un jeton partenaire
+      reçoit.
     - 2.4.0 (additif) : recherche de restaurants par nom,
       `GET /v1/restaurants?q=` (client, livreur, admin). `q` obligatoire, 2 à
       50 caractères ; recherche « contient », insensible à la casse ; `%`, `_`
@@ -72,6 +87,7 @@ tags:
   - name: payments
   - name: restaurants
   - name: users
+  - name: partners
 
 paths:
   /v1/orders:
@@ -100,6 +116,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
     post:
@@ -174,6 +192,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -337,6 +357,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -481,6 +503,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -525,6 +549,44 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /v1/restaurants/{id}/orders:
+    get:
+      tags: [partners]
+      operationId: listRestaurantOrders
+      x-roles: [partner]
+      x-scopes: ["orders:read"]
+      summary: Lister les commandes d'un restaurant (partenaire, lecture seule)
+      description: |
+        Réservé au jeton partenaire de portée `orders:read` (2.5.0). Un compte
+        (client, livreur, admin) reçoit 403. Le restaurant est celui du jeton :
+        un autre `{id}` donne 404 `RESTAURANT_NOT_FOUND`, la même réponse que
+        pour un restaurant qui n'existe pas (on ne révèle pas son existence).
+        Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+        Minimisation des données : une commande vue par un partenaire ne porte
+        ni l'identifiant du client ni celui du livreur (`PartnerOrder`).
+        Un partenaire dont l'accès a été retiré reçoit 401 `TOKEN_REVOKED`.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Une page des commandes du restaurant du jeton.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartnerOrderPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -534,6 +596,11 @@ components:
       description: >-
         Jeton obtenu par `POST /v1/tokens`. HS256, 15 minutes au plus.
         Contenu : `sub`, `role` (`client`, `courier`, `admin`), `iat`, `exp`.
+        Jeton partenaire (2.5.0), émis hors de l'API par un script
+        d'administration : même clé et même algorithme, 30 jours au plus,
+        contenu `sub` (id du partenaire), `role: partner`, `scope`
+        (`orders:read`), `restaurantId`, `iat`, `exp`. Révocable à tout moment
+        (401 `TOKEN_REVOKED`).
 
   parameters:
     IdPath:
@@ -649,6 +716,52 @@ components:
           $ref: "#/components/schemas/Currency"
         createdAt:
           $ref: "#/components/schemas/Timestamp"
+
+    PartnerOrder:
+      type: object
+      description: >-
+        Une commande vue par un partenaire (2.5.0). Ni `userId` ni `courierId` :
+        une application de statistiques n'a pas besoin de savoir qui commande
+        ni qui livre (minimisation des données).
+      required:
+        [id, status, items, totalCents, discountCents, currency, createdAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+        totalCents:
+          type: integer
+          minimum: 0
+          description: Montant payé ou à payer, remise déduite.
+        discountCents:
+          type: integer
+          minimum: 0
+          description: Remise appliquée, en centimes (0 sans code promo).
+        currency:
+          $ref: "#/components/schemas/Currency"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+
+    PartnerOrderPage:
+      type: object
+      required: [data, nextCursor]
+      additionalProperties: false
+      properties:
+        data:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/PartnerOrder"
+        nextCursor:
+          type: [string, "null"]
+          description: Curseur de la page suivante, `null` s'il n'y en a pas.
 
     OrderPage:
       type: object
@@ -911,9 +1024,11 @@ components:
                   issue: maximum 100
     Unauthorized:
       description: >-
-        Jeton absent, invalide (signature fausse, modifié, mal formé) ou expiré.
-        `TOKEN_EXPIRED` dit au client de se reconnecter ; tous les autres cas
-        donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton.
+        Jeton absent, invalide (signature fausse, modifié, mal formé), expiré
+        ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ;
+        `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré ;
+        tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche
+        dans le jeton.
       content:
         application/json:
           schema:
@@ -926,8 +1041,8 @@ components:
     Forbidden:
       description: >-
         Le jeton est valide, mais cette route est réservée à d'autres rôles
-        (`x-roles` de l'opération). La route est publique dans ce contrat :
-        répondre 403 ne révèle rien.
+        (`x-roles` de l'opération) ou à d'autres portées (`x-scopes`, 2.5.0).
+        La route est publique dans ce contrat : répondre 403 ne révèle rien.
       content:
         application/json:
           schema:
@@ -938,7 +1053,9 @@ components:
               message: "Action réservée au rôle : admin."
               details: []
     NotFound:
-      description: Ressource inconnue (commande, restaurant, plat ou utilisateur).
+      description: >-
+        Ressource inconnue (commande, restaurant, plat ou utilisateur), ou
+        ressource d'un autre (même réponse).
       content:
         application/json:
           schema:

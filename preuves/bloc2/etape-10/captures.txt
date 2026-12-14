@@ -1,0 +1,120 @@
+# Bloc 2, étape 10 : jeton partenaire en lecture seule
+restaurant du partenaire : 01a271df-6860-7d40-b502-d33ea4003562 (Chez Marcel)
+autre restaurant         : 01a271df-6860-7e73-afeb-407cbfbd29f5 (Pizza Napoli)
+
+### A. Émettre un jeton limité à la lecture des commandes d'un restaurant
+$ bun run partner:issue "Stats Resto (preuve)" "01a271df-6860-7d40-b502-d33ea4003562"
+Partenaire 01a2742e-2fda-7dc4-bed7-ab6db205260d créé pour le restaurant 01a271df-6860-7d40-b502-d33ea4003562. Jeton valable 30 jours, affiché une seule fois ; retrait : bun run partner:revoke 01a2742e-2fda-7dc4-bed7-ab6db205260d
+jeton : <jeton> (3 parties, jamais affiché) ; contenu décodé :
+{
+  "sub": "01a2742e-2fda-7dc4-bed7-ab6db205260d",
+  "role": "partner",
+  "scope": "orders:read",
+  "restaurantId": "01a271df-6860-7d40-b502-d33ea4003562",
+  "exp - iat (jours)": 30
+}
+ligne en base : 01a2742e-2fda-7dc4-bed7-ab6db205260d | Stats Resto (preuve) | restaurant 01a271df-6860-7d40-b502-d33ea4003562 | revoked_at NULL
+
+### B. Avec ce jeton, lire les commandes de ce restaurant : 200
+$ curl -si 'http://localhost:3102/v1/restaurants/01a271df-6860-7d40-b502-d33ea4003562/orders?limit=100' -H 'Authorization: Bearer <jeton>'
+HTTP/1.1 200 OK
+100 commandes sur la première page, page suivante : true
+une commande telle que le partenaire la voit :
+{
+  "id": "01a270cf-4761-77fa-86e1-aad461a99ab6",
+  "status": "pending",
+  "items": [
+    {
+      "dishId": "01a271df-6862-72fb-8c3b-e65a73d235ca",
+      "name": "Boisson",
+      "quantity": 2,
+      "unitPriceCents": 390
+    },
+    {
+      "dishId": "01a271df-6862-72e6-a8c5-8b6560fdefeb",
+      "name": "Menu enfant",
+      "quantity": 3,
+      "unitPriceCents": 890
+    }
+  ],
+  "totalCents": 3450,
+  "discountCents": 0,
+  "currency": "EUR",
+  "createdAt": "2026-12-13T19:09:22.127Z"
+}
+parcours complet : 3 pages, 250 commandes (250 ids distincts)
+en base : 250 commandes pour ce restaurant, 5002 au total
+commandes renvoyées qui sont d'un autre restaurant (vérifié en base) : 0
+clés des commandes renvoyées : ["createdAt","currency","discountCents","id","items","status","totalCents"]
+détecteur : 10 identifiants de clients et de livreurs de ces commandes (lus en base), trouvés dans les réponses : 0
+témoin    : 250 identifiants de commandes de ce restaurant (lus en base), trouvés dans les réponses : 250
+
+### C. Avec ce jeton, créer une commande : 403
+$ curl -si -X POST http://localhost:3102/v1/orders -H content-type: application/json -H Authorization: Bearer <jeton> -d {"restaurantId":"01a271df-6860-7d40-b502-d33ea4003562","items":[{"dishId":"01a271df-6862-72b9-a9a9-f6f7caded662","quantity":1}]}
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:51:54 GMT
+Content-Length: 92
+
+{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Action réservée au rôle : client.",
+    "details": []
+  }
+}
+commandes en base : 5002 avant, 5002 après
+
+### D. Avec ce jeton, payer une commande de ce restaurant : 403
+$ curl -si -X POST http://localhost:3102/v1/orders/01a270cf-4761-77fa-86e1-aad461a99ab6/payments -H content-type: application/json -H Authorization: Bearer <jeton> -H Idempotency-Key: preuve-e10-1797245515-4728 -d {"method":"card"}
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:51:54 GMT
+Content-Length: 92
+
+{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Action réservée au rôle : client.",
+    "details": []
+  }
+}
+paiements en base : 3001 avant, 3001 après ; commande 01a270cf-4761-77fa-86e1-aad461a99ab6 : pending
+
+### E. Avec ce jeton, lire les commandes d'un autre restaurant : 404
+$ curl -si http://localhost:3102/v1/restaurants/01a271df-6860-7e73-afeb-407cbfbd29f5/orders -H Authorization: Bearer <jeton>
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:51:54 GMT
+Content-Length: 109
+
+{
+  "error": {
+    "code": "RESTAURANT_NOT_FOUND",
+    "message": "Aucun restaurant ne porte cet identifiant.",
+    "details": []
+  }
+}
+même corps que pour un restaurant qui n'existe pas : oui
+commandes de l'autre restaurant en base : 250 (aucune renvoyée)
+
+### F. Bonus : retirer l'accès à ce partenaire, puis le même appel qu'en B : 401
+$ bun run partner:revoke "01a2742e-2fda-7dc4-bed7-ab6db205260d"
+Partenaire 01a2742e-2fda-7dc4-bed7-ab6db205260d révoqué : son jeton est refusé dès la requête suivante.
+
+### F1. même appel qu'en B, partenaire révoqué : 401
+$ curl -si http://localhost:3102/v1/restaurants/01a271df-6860-7d40-b502-d33ea4003562/orders?limit=1 -H Authorization: Bearer <jeton>
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:51:55 GMT
+Content-Length: 132
+
+{
+  "error": {
+    "code": "TOKEN_REVOKED",
+    "message": "L'accès de ce partenaire a été retiré : ce jeton n'est plus valable.",
+    "details": []
+  }
+}
+F2. l'autre partenaire du même restaurant, même clé de signature : 200
+lignes partners de cette preuve : Compta Resto (preuve) revoked_at NULL ; Stats Resto (preuve) revoked_at 2026-12-14 10:51:55

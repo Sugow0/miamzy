@@ -17,7 +17,9 @@
     "db:migrate": "bun run --filter @miamzy/api db:migrate",
     "db:seed": "bun run --filter @miamzy/api db:seed",
     "db:status": "bun run --filter @miamzy/api db:status",
-    "gen:types": "bun run --filter @miamzy/api gen:types"
+    "gen:types": "bun run --filter @miamzy/api gen:types",
+    "partner:issue": "cd apps/api && bun run partner:issue",
+    "partner:revoke": "cd apps/api && bun run partner:revoke"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8"

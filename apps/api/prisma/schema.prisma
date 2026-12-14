@@ -55,8 +55,9 @@ model Restaurant {
   name      String
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  dishes Dish[]
-  orders Order[]
+  dishes   Dish[]
+  orders   Order[]
+  partners Partner[]
 
   @@map("restaurants")
 }
@@ -146,4 +147,21 @@ model PromoCode {
   orders Order[]
 
   @@map("promo_codes")
+}
+
+// Partenaire en lecture seule (bloc 2, étape 10, D37 à D39) : une application tierce
+// qui lit les commandes d'UN restaurant. Ce n'est pas un utilisateur (pas de rôle en
+// base, pas de mot de passe) : il n'a qu'un jeton, émis par un script d'administration.
+// `revoked_at` posé = accès retiré à la requête suivante, sans toucher aux autres.
+model Partner {
+  id           String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  name         String
+  restaurantId String    @map("restaurant_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+
+  @@index([restaurantId])
+  @@map("partners")
 }

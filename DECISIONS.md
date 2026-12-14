@@ -1201,3 +1201,138 @@ unset NEW_DB_PASSWORD OLD_DB_PASSWORD
 - **Fins de ligne Windows** : `.env.example` en CRLF laissait un `\r` dans les valeurs. Ramenées à LF avant découpage ; testé. Sabotage : sans la conversion, le test CRLF échoue, et celui de la reprise aussi (sa source est écrite en CRLF), rien d'autre.
 - **La rotation s'arrête si l'ancien mot de passe est vide** (`: "${OLD_DB_PASSWORD:?…}"`), et `ALTER ROLE` et `sed` sont enchaînés par `&&` : rien ne part, `.env` ne change pas. La procédure dit quoi faire si la ligne `DB_PASSWORD` manque. Rejouée sous zsh sur un PostgreSQL jetable : `.env` sans `DB_PASSWORD` → arrêt, base inchangée (l'ancien mot de passe toujours accepté) ; `.env` complet → ancien refusé, nouveau accepté, contrôle de l'étape 4 → 2, 0 occurrence dans le journal du conteneur.
 - Preuve rejouée et images régénérées ; les chiffres de la preuve ci-dessus sont ceux de la nouvelle capture.
+
+## D37 – Ce que dit le jeton partenaire (bloc 2, étape 10)
+**Question de l'énoncé : comment votre jeton dit-il ce qu'il autorise ?**
+
+**Choix (groupe) :** un JWT signé **comme les autres** (même clé `JWT_SECRET`, même algorithme `HS256`, même vérification, D17 et D20), dont le contenu dit lui-même ce qu'il ouvre :
+
+| Champ | Valeur | Sens |
+|---|---|---|
+| `sub` | id de la ligne `partners` (UUIDv7) | Qui appelle : un partenaire, pas un compte (même champ que D18). |
+| `role` | `partner` | Le rôle que les `x-roles` du contrat comparent (D25). |
+| `scope` | `orders:read` | **Ce qu'il autorise** : lire des commandes, rien d'autre (D38). |
+| `restaurantId` | id du restaurant | **Sur quoi** : un seul restaurant. |
+| `iat`, `exp` | dates | 30 jours de validité (voir plus bas). |
+
+Aucun nom de partenaire ni donnée personnelle dans le jeton : il est lisible sans la clé (D18).
+
+- **`partner` est un rôle du code, pas de la base.** Il est ajouté à `ROLES` (`src/auth.ts`), pas à l'enum `user_role` : un partenaire n'est pas un utilisateur (pas de compte, pas de mot de passe, pas de connexion par `POST /v1/tokens`). Le compilateur a obligé à le traiter dans le `switch` exhaustif de `ownOrders` (D23) : un partenaire n'y voit **rien** (`false`), au cas où une route existante l'accepterait un jour par erreur.
+- **La vérification contrôle la forme** (`verifyAccessToken`) : une portée inconnue, un jeton `partner` sans `restaurantId` valide, ou un jeton de compte qui porterait un `restaurantId` → 401 `UNAUTHENTICATED`, comme un rôle inconnu.
+- **Émission : un script d'administration local**, `bun run partner:issue "<nom>" <restaurantId>` (`apps/api/scripts/partner-issue.ts`). Il crée la ligne `partners`, puis écrit le jeton **une seule fois**, seul sur la sortie standard (les messages vont sur la sortie d'erreur) ; le jeton n'est stocké nulle part. Comme pour les comptes admin (D16), il faut déjà avoir la main sur la machine, le `.env` et la base. Le tableau de D14 prévoyait « émettre ou révoquer : admin » ; c'est bien un administrateur qui le fait, mais par un script, pas par une route.
+- Le script racine appelle `bun` directement au lieu de `bun run --filter` (règle du monorepo) : essayé, `--filter` préfixe chaque ligne de sortie par le nom du paquet (le jeton capturé par `$(…)` serait faux) et coupe un argument entre guillemets en plusieurs (`"Stats Resto"` devenait deux arguments). **Révisé en revue de la PR #25** (voir D39) : les scripts sont déclarés dans `apps/api/package.json`, et la racine délègue par `cd apps/api && bun run partner:…`, sans `--filter`.
+
+**Durée de vie : 30 jours** (`PARTNER_TTL_SECONDS`), distincte de `JWT_TTL_SECONDS`, qui reste plafonné à 900 secondes pour les comptes (D19). Une application serveur ne se « reconnecte » pas toutes les 15 minutes : il faudrait lui confier un secret de plus pour renouveler son jeton. Ce qui rend la durée acceptable, c'est que **le retrait ne dépend pas de l'expiration** : chaque requête d'un partenaire relit sa ligne, et un `revoked_at` posé coupe l'accès à la requête suivante (D39). L'expiration ne sert plus qu'à borner un jeton oublié.
+
+**Parce que :**
+- L'API sait déjà vérifier un JWT HS256 en une ligne (D20) : aucune dépendance, aucun second mécanisme d'authentification à expliquer ni à protéger.
+- La portée et le restaurant sont **signés** : le partenaire ne peut pas élargir son droit en réécrivant le contenu (testé en D38).
+
+**Écarté :**
+- **Clé opaque en base** (chaîne aléatoire stockée hachée, retrouvée à chaque requête) : révocable par construction, mais c'est un second mécanisme d'authentification à côté du JWT (format, hachage, recherche, en-tête), et la ligne `partners` relue en D39 donne déjà la révocation.
+- **Route admin d'émission** (`POST /v1/partners`) : une surface d'attaque de plus, qui fabrique des accès ; l'énoncé ne demande que l'idée du jeton limité. Même raisonnement que D16.
+- Ajouter `partner` à l'enum `user_role` : il faudrait un compte et un mot de passe à un programme qui n'en a pas besoin, et `POST /v1/tokens` saurait alors émettre un jeton partenaire.
+
+**Vérifié** (`test/partners.test.ts`, section « ce que dit le jeton partenaire », 5 tests) : l'émission crée la ligne (nom, restaurant, `revoked_at` nul) ; en-tête `HS256`, clés exactement `exp, iat, restaurantId, role, scope, sub`, `exp - iat` = 2 592 000 s, le nom du partenaire absent du contenu ; restaurant inconnu → aucun jeton, 0 ligne ; créer et payer une commande avec ce jeton → 403 `FORBIDDEN`, 0 commande, 0 paiement, commande toujours `pending` ; `GET /v1/orders`, `GET /v1/orders/{id}`, `GET /v1/users/{id}`, `GET /v1/admin/orders` et `PATCH /v1/orders/{id}` → 403 sans l'id de la commande dans la réponse, statut inchangé ; témoin : un client garde l'accès à ses routes. Le script refuse sans arguments, avec un `restaurantId` qui n'est pas un UUID (code 2) et avec un restaurant inconnu (code 1, rien d'écrit).
+
+**Limites assumées :**
+- Le jeton n'est affiché qu'une fois et n'est stocké nulle part : s'il est perdu, on en émet un autre (nouvelle ligne) et on révoque l'ancien.
+- Un partenaire = un restaurant. Une application qui sert dix restaurants reçoit dix jetons.
+- 30 jours restent longs si la relecture de la ligne (D39) venait à être retirée : c'est la seule chose qui rend cette durée acceptable, et elle est testée.
+
+## D38 – Où le droit du partenaire est vérifié (bloc 2, étape 10)
+**Question de l'énoncé : où vérifiez-vous ce droit ?**
+
+**Choix (groupe) :** **dans le contrat, appliqué à un seul endroit du code**, exactement comme les rôles (D25).
+- L'opération partenaire déclare sa portée dans le contrat (2.5.0) : `GET /v1/restaurants/{id}/orders` (`listRestaurantOrders`) a `x-roles: [partner]` **et** `x-scopes: ["orders:read"]`.
+- `operation()` (`src/http.ts`), passage obligé de toute route privée, contrôle le rôle **puis** la portée, avant les paramètres, le corps et la base. La règle des portées va dans les deux sens (`scopeAllows`) :
+  1. une opération qui déclare `x-scopes` exige un jeton qui porte l'une d'elles ;
+  2. un jeton qui porte une portée n'atteint, parmi les opérations **privées**, **que** celles qui la déclarent (les opérations publiques, `createUser` et `createToken`, ne lisent aucun jeton : la règle ne s'y applique pas, corrigé en revue).
+  Sinon : **403 `FORBIDDEN`** (« Action réservée aux jetons de portée : orders:read. » ou « Ce jeton a une portée limitée qui ne couvre pas cette action. »). Un jeton de compte n'a pas de portée : rien ne change pour lui.
+- **`x-scopes` est validé au chargement du contrat** (`checkScopes`, comme `checkRoles`) : une liste non vide de portées connues. Une faute de frappe (`order:read`), une valeur seule ou une liste vide empêchent l'API de démarrer.
+- **Le restaurant vient du jeton** (D22) : la requête SQL filtre `restaurant_id = <restaurantId du jeton>`. L'`{id}` de l'URL doit être ce restaurant ; un autre donne **404 `RESTAURANT_NOT_FOUND`**, le même corps qu'un restaurant qui n'existe pas (D24 : on ne confirme pas son existence). La pagination est celle de `GET /v1/orders` (`orderPage`, même curseur, 100 au plus).
+- **Minimisation des données (RGPD)** : la réponse utilise un nouveau schéma `PartnerOrder` (`id`, `status`, `items`, `totalCents`, `discountCents`, `currency`, `createdAt`), sans `userId` ni `courierId`. Une application de statistiques n'a pas besoin de savoir qui commande ni qui livre. Liste blanche dans `toPartnerOrder` et `additionalProperties: false` dans le contrat. `discountCents` y est toujours présent (0 sans code) : nouveau schéma, aucune ancienne application à ménager (D11).
+
+**Deux barrières indépendantes contre « créer ou payer » :** `createOrder` et `payOrder` n'ont pas `partner` dans `x-roles` (barrière 1, le rôle), et ne déclarent pas `orders:read` (barrière 2, la portée). Chacune suffit seule : les sabotages ci-dessous retirent l'une, puis l'autre.
+
+**Contrat 2.5.0, additif :** une route, deux schémas, une extension, une erreur 401 (D39). Le 403 est ajouté aux réponses de `GET /v1/orders`, `GET /v1/orders/{id}` et `GET /v1/users/{id}`, qui ne le déclaraient pas parce que tous les rôles y avaient accès : sans cela, le 403 reçu par un partenaire devenait une 500 `CONTRACT_VIOLATION` du garde-fou. Une nouvelle erreur déclarée n'atteint que du code qui utilise un jeton partenaire.
+
+**Parce que :**
+- Même raison qu'en D25 : un contrôle écrit dans chaque handler s'oublie à la première route copiée ; dans `operation()`, le handler ne s'exécute pas sans lui.
+- La règle « un jeton limité n'atteint, parmi les routes privées, que ce qui déclare sa portée » ferme par défaut : une route privée ajoutée demain sans `x-scopes` reste fermée au partenaire, même si quelqu'un ajoute `partner` à ses rôles.
+- 403 et non 404 sur les routes refusées : elles sont dans le contrat public (D24, D25). 404 sur le restaurant d'un autre : c'est une ressource, son existence ne se confirme pas.
+
+**Écarté :**
+- **Commandes complètes avec `userId`** (réutiliser le schéma `Order`) : moins de contrat à écrire, mais l'identifiant du client permet de suivre les habitudes d'une personne d'un restaurant à l'autre, sans utilité pour des statistiques.
+- Un middleware par préfixe (`/v1/restaurants/*` réservé aux partenaires) : rejeté en D25 pour la même raison, la règle dépendrait du nom du chemin.
+- Lire le restaurant dans l'URL et le comparer au jeton en 403 : le 403 révélerait que le restaurant existe.
+
+**Vérifié** (`test/partners.test.ts`, sections « lire les commandes de son restaurant » et « la portée est vérifiée dans operation() », 9 tests ; 14 dans le fichier à ce stade) : son restaurant → 200, ses 3 commandes et aucune de l'autre restaurant ; clés exactes de chaque commande, et aucun identifiant de client ni de livreur dans la réponse, avec témoin positif (le même détecteur trouve les 3 ids de commande dans cette réponse, et l'id du client dans sa propre liste) ; autre restaurant → 404 au corps identique à celui d'un restaurant inexistant ; pagination (2 + 1, curseur, `limit=101` → 400) ; client, livreur, admin sur la route partenaire → 403 « réservée au rôle : partner » ; jeton `partner` sans portée → 403 ; jeton `client` portant `orders:read` → 403 sur `POST /v1/orders` (0 commande) et `GET /v1/orders`, témoin : le même contenu sans portée → 201 et 200 ; restaurant ou portée réécrits sans re-signer → 401, témoin : le jeton d'origine → 200 ; `x-scopes` mal écrit (`order:read`, valeur seule, liste vide) → refus au démarrage.
+
+**Sabotages** (sur une copie de sauvegarde, restaurée et comparée octet pour octet ensuite) :
+- **Contrôle de la portée retiré** (`scopeAllows` dans `operation()`) : 2 rouges sur 131, exactement « un jeton partenaire sans portée… » et « un jeton qui porte une portée n'atteint que… ». Les tests « créer ou payer : 403 » et « aucune autre route existante : 403 » restent verts : la barrière du rôle tient seule.
+- **Contrôle du rôle retiré** : 7 rouges, les 6 tests de rôles de l'étape 5 et « un compte sur la route partenaire : 403 » (le client y reçoit encore 403, mais par la portée, avec un autre message). Les tests « créer ou payer » et « aucune autre route » **restent verts** : la barrière de la portée tient seule.
+- **Restaurant lu dans l'URL au lieu du jeton** (comparaison retirée, `restaurant_id = {id}`) : 1 rouge, exactement « les commandes d'un autre restaurant : 404 ».
+- **Commande complète renvoyée au partenaire** (`...order` dans `toPartnerOrder`) : 3 rouges avec le garde-fou du contrat (il transforme la fuite en 500, D12) ; avec `VALIDATE_RESPONSES=false`, 1 rouge, exactement le détecteur « ni client ni livreur dans la réponse ».
+
+**Trouvé à l'intégration avec les étapes 7 et 8 (corrigé avant la PR) :** la route de recherche `GET /v1/restaurants` (étape 8) ne déclarait pas de 403 dans le contrat. Un jeton partenaire, refusé par `x-roles`, recevait donc une **500** `CONTRACT_VIOLATION` au lieu de 403 : le garde-fou des réponses refuse un statut que le contrat ne prévoit pas. Le test « aucune autre route existante : 403 partout » appelle maintenant aussi la recherche et `PATCH /v1/users/{id}` (étape 7) ; il était rouge (403 attendu, 500 reçu) avant l'ajout du 403 au contrat. **Limite :** rien n'oblige encore une opération dont `x-roles` exclut un rôle à déclarer 403 ; le prochain oubli serait attrapé par un test, pas au démarrage.
+
+**Limites assumées :**
+- `orderPage` est réutilisée telle quelle : sa requête lit `user_id` en mémoire, seule la liste blanche de `toPartnerOrder` l'empêche de sortir (avec le contrat et le test). La barrière « la donnée n'est même pas lue » de D9 n'est pas tenue ici ; une requête propre au partenaire la rétablirait, au prix d'une seconde requête de pagination à maintenir.
+- Pas d'index `(restaurant_id, id DESC)` : la liste d'un restaurant s'appuie sur l'index `restaurant_id` ou sur la clé primaire. Suffisant à 250 commandes par restaurant, non mesuré (pas d'`EXPLAIN` dans cette étape).
+- `x-scopes` est une extension maison, comme `x-roles` : les outils OpenAPI standards l'affichent sans la comprendre.
+- Un `?userId=` ou autre paramètre inconnu est ignoré en silence (D22), ici aussi.
+
+## D39 – Retirer l'accès à un partenaire (bloc 2, étape 10)
+**Question de l'énoncé : comment retirez-vous l'accès à ce partenaire sans toucher aux autres ?**
+
+**Choix (groupe) :** une table **`partners`** (`id` UUIDv7, `name`, `restaurant_id` → `restaurants`, `created_at`, `revoked_at` nullable), et **une lecture de sa ligne à chaque requête d'un jeton partenaire**.
+- Le middleware `authenticate` (`src/auth.ts`), après la vérification de la signature, relit la ligne du partenaire (`sub` du jeton) : `SELECT 1 FROM partners WHERE id = $1 AND revoked_at IS NULL`. Partenaire inconnu ou révoqué → **401 `TOKEN_REVOKED`** (« L'accès de ce partenaire a été retiré : ce jeton n'est plus valable. »), sur toute route, avant le contrôle du rôle.
+- Retrait : `bun run partner:revoke <partnerId>` (`apps/api/scripts/partner-revoke.ts`) pose `revoked_at = now()` sur **cette** ligne. Effet à la requête suivante. La clé de signature ne change pas : les jetons des comptes et des autres partenaires restent valables, rien n'est à redistribuer.
+- La ligne n'est jamais supprimée : on garde à qui l'accès avait été donné, et quand il a été retiré. Révoquer deux fois ne change rien (la date de la première révocation est gardée).
+- `TOKEN_REVOKED` est dit au partenaire, comme `TOKEN_EXPIRED` (D19) : il lui dit quoi faire (demander un nouvel accès) et ne l'aide pas à fabriquer un jeton, puisqu'il faut déjà un jeton bien signé pour recevoir ce message.
+
+**Migration :** `20261214120000_partners`, additive (une table neuve, rien n'est modifié). SQL produit par `prisma migrate diff` (lecture seule) puis complété à la main par deux `CHECK` que Prisma ne modélise pas : nom de 1 à 100 caractères visibles, révocation postérieure à la création. Clé étrangère `ON DELETE RESTRICT` écrite explicitement. Appliquée à la base de développement par `bun run db:migrate` (`migrate deploy`) ; `bun run --filter @miamzy/api db:drift` : « No difference detected ». La table est ajoutée au `TRUNCATE` du seed et des tests : sans cela, PostgreSQL refuse de vider `restaurants`, référencée par `partners`.
+
+**Parce que :**
+- C'est la seule façon de retirer **un** accès avant l'expiration sans toucher aux autres : un JWT seul ne peut pas être « repris », et changer la clé révoquerait tout le monde.
+- Le coût est borné : une lecture par clé primaire, **seulement** pour les jetons partenaires. Les comptes gardent le choix de D18 (aucune lecture en base pour décider des droits).
+- C'est ce qui rend acceptables les 30 jours de D37 : la durée de vie ne borne plus la fenêtre d'un jeton volé, la révocation le fait.
+
+**Écarté :**
+- **Durée courte sans liste** (jeton de 15 minutes, comme les comptes) : il faudrait un moyen de le renouveler, donc un secret de plus confié au partenaire, et le retrait attendrait quand même l'expiration du dernier jeton.
+- **Clé opaque en base** : voir D37 ; la ligne `partners` donne la révocation sans second mécanisme d'authentification.
+- Changer `JWT_SECRET` pour retirer un partenaire : déconnecte tous les comptes et tous les autres partenaires.
+- Une liste de jetons révoqués (par `jti`) : il faudrait la garder jusqu'à l'expiration de chaque jeton, et elle ne dit pas qui est autorisé, seulement qui ne l'est plus. La ligne `partners` dit les deux.
+
+**Vérifié** (`test/partners.test.ts`, section « retirer l'accès à un partenaire », 5 tests ; 19 tests dans le fichier) : deux partenaires du même restaurant, le premier révoqué → 401 `TOKEN_REVOKED` dès l'appel suivant, sans donnée ; le second → 200, un client → 200, en base un seul `revoked_at` posé ; un partenaire révoqué qui tente de créer une commande → 401 (pas 403), 0 commande ; un jeton bien signé pour un partenaire sans ligne → 401 `TOKEN_REVOKED` ; révoquer deux fois garde la première date, révoquer un inconnu ne fait rien ; espion des requêtes SQL : une requête de client n'envoie aucune requête sur `partners`, témoin : deux requêtes partenaires en envoient exactement deux. Le script refuse sans argument ou avec autre chose qu'un UUID (code 2), et un id inconnu (code 1).
+
+**Sabotage** (sur une copie de sauvegarde, restaurée et comparée ensuite) : retirer la relecture de la ligne dans `authenticate`. Résultat : 4 rouges sur 136, exactement les 3 tests de refus en 401 et l'espion (qui n'observe plus les 2 lectures attendues). Les autres tests du fichier restent verts : signature, rôle et portée ne dépendent pas de cette lecture.
+
+**Limites assumées :**
+- Une lecture SQL par requête de partenaire. Un cache de quelques secondes réduirait le coût, au prix d'un délai de révocation.
+- **Panne de la base → 500 pour les partenaires** (décision de la revue de la PR #25) : si la relecture de `partners` échoue, l'erreur remonte au gestionnaire global, 500 `INTERNAL_ERROR` avec un message générique, comme pour toute route qui lit la base. Un 503 serait plus juste, mais demanderait de le déclarer dans le contrat sur toutes les opérations privées.
+- Une requête déjà en cours au moment de la révocation se termine normalement : le retrait vaut pour la requête **suivante**.
+- La révocation se fait par un script sur la machine : aucune trace de **qui** a révoqué (seulement quand).
+- `partner:issue` et `partner:revoke` écrivent dans la base désignée par `DATABASE_URL` sans garde-fou d'hôte (contrairement au seed, ils ne vident rien) : un administrateur qui pointe le `.env` vers la production émet un vrai accès, ce qui est voulu.
+
+**Revue de code de la PR #25 (corrections avant fusion) :**
+- **Une opération rattachée au mauvais chemin** : à la fusion de `main` (étapes 7 et 8), le bloc `/v1/restaurants/{id}/orders` s'est retrouvé entre le `get` et le `patch` de `/v1/users/{id}`, donc `updateUser` était déclaré sur `PATCH /v1/restaurants/{id}/orders`. Rien ne cassait : la validation passe par l'`operationId`, pas par le chemin. Le bloc est déplacé, `api.d.ts` régénéré (`paths["/v1/users/{id}"]` a de nouveau `patch`, la route partenaire n'a que `get`). Nouveau test : chaque route montée dans Hono existe au même chemin et à la même méthode dans le contrat, et inversement. Rejoué contre le contrat fautif : exactement ce test échoue.
+- **Comparaison sensible à la casse** entre `{id}` et le `restaurantId` du jeton : un UUID tapé en majuscules (accepté par le contrat) donnait 404 sur son propre restaurant. `issuePartner` signe maintenant l'id **renvoyé par l'`INSERT`** (forme canonique de la base) et la route compare en minuscules. Testé dans les deux sens (jeton émis avec l'id en majuscules → 200 en minuscules et en majuscules ; jeton qui porte l'id en majuscules → 200 en minuscules). Sabotages : comparaison stricte remise → exactement ces 2 tests échouent ; id tapé signé au lieu de celui de la base → exactement le premier.
+- **`btrim` ne retire que l'espace** : un nom fait de tabulations ou de sauts de ligne passait `partners_name_not_blank`. La migration `partners` étant déjà appliquée à la base de développement, elle n'est pas modifiée : nouvelle migration `20261214160000_partners_name_check`, qui remplace la contrainte par `name ~ '\S' AND char_length(name) <= 100`. Elle est appliquée à la base de développement par `bun run db:migrate`, et `db:drift` répond « No difference detected ». Le script compte la longueur en caractères (`[...name.trim()].length`, comme `char_length`), plus en unités UTF-16. Testé : trois espaces, tabulation et saut de ligne, 101 caractères → refusés ; témoin : un nom normal et 100 « é » → acceptés.
+- **Scripts racine hors du workspace** (règle du monorepo) : `partner:issue` et `partner:revoke` sont déclarés dans `apps/api/package.json` ; la racine délègue par `cd apps/api && bun run partner:…`. Essayé avant de l'adopter : `"Stats Resto"` reste un seul argument et la sortie standard ne contient que le jeton (`--filter` restait écarté, voir D37). Le script de preuve n'affiche que la commande tapée.
+- **Formulation de la règle des portées** : « un jeton à portée n'atteint que les opérations qui la déclarent » ne vaut que pour les opérations **privées** ; les publiques (`createUser`, `createToken`) ne lisent aucun jeton. Corrigé dans le contrat, dans `http.ts` et en D38, sans changement de code.
+- **Panne de la base pendant la relecture de `partners` → 500** : gardé, écrit dans les limites ci-dessus.
+- 4 tests ajoutés : 23 dans `test/partners.test.ts`. La preuve est rejouée avec les nouveaux scripts, avec les mêmes résultats ; 2 lignes `partners` de plus, révoquées ensuite.
+
+**Preuve de l'étape 10** (`preuves/bloc2/etape-10/`, `API=http://localhost:3102 bash preuves/bloc2/etape-10/capturer.sh`, API lancée avec `RATE_LIMIT_CAPACITY=100000` après `bun run db:migrate` ; images `capture-1.png` à `capture-3.png` par `bash preuves/bloc2/images.sh`). Le script émet le jeton avec `bun run partner:issue` pour le premier restaurant de démo ; le jeton n'apparaît jamais (`<jeton>`), seul son contenu décodé est montré (`sub`, `role: partner`, `scope: orders:read`, `restaurantId`, 30 jours). Les trois appels demandés :
+- **lire les commandes de ce restaurant → 200** : parcours complet en 3 pages, 250 commandes, autant qu'en base pour ce restaurant (5 002 au total), 0 commande d'un autre restaurant (vérifié en base). Clés des commandes : `createdAt, currency, discountCents, id, items, status, totalCents`. Détecteur : les 10 identifiants de clients et de livreurs de ces commandes, lus en base, sont trouvés **0** fois dans les réponses ; témoin positif : les 250 identifiants de commandes y sont trouvés 250 fois ;
+- **créer, puis payer une commande → 403** `FORBIDDEN` (« réservée au rôle : client »), commandes et paiements en base inchangés, commande toujours `pending` ;
+- **lire les commandes d'un autre restaurant → 404** `RESTAURANT_NOT_FOUND`, même corps que pour un restaurant inexistant.
+
+En bonus : `bun run partner:revoke`, puis le même appel → 401 `TOKEN_REVOKED` ; un second partenaire du même restaurant, signé avec la même clé → toujours 200.
+
+**Limites de la preuve :**
+- Elle laisse des lignes dans la table `partners` de la base de développement : 7 lignes `… (preuve)` (deux essais du script, dont un interrompu par une commande `head` absente de macOS, la première capture, puis la capture rejouée après la revue de la PR #25). Les jetons de ces exécutions n'ont été écrits que dans des fichiers temporaires effacés ; par précaution, les lignes restées actives ont été révoquées après chaque capture avec `bun run partner:revoke` : les 7 sont révoquées. Un `bun run db:seed` les vide.
+- **Erreur corrigée pendant la capture :** le témoin ne trouvait que 189 identifiants de commandes sur 250. `grep -oFf` de macOS manque des correspondances sur une très longue ligne (une page JSON) ; le détecteur aurait pu être muet de la même façon. Il cherche maintenant chaque identifiant séparément (`grep -qF`), et le témoin trouve 250 sur 250.
+- La preuve montre la barrière du rôle (le message cite le rôle `client`) ; celle de la portée, seule, est prouvée par les tests et les sabotages de D38, pas par une capture.

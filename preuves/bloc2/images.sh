@@ -54,3 +54,7 @@ section etape-8/captures.txt "C. " "D. " "E. " "F. " | render 8 2
 section etape-9/captures.txt "A. " "C. " "D. " | render 9 1
 section etape-9/captures.txt "E. " | render 9 2
 section etape-9/captures.txt "F. " | render 9 3
+# Étape 10 : « les trois appels avec le jeton partenaire » (lire son restaurant, créer et payer, autre restaurant), puis le retrait.
+section etape-10/captures.txt "A. " "B. " | render 10 1
+section etape-10/captures.txt "C. " "D. " "E. " | render 10 2
+section etape-10/captures.txt "F. " "F1. " | render 10 3

@@ -2,6 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { type Auth, unauthenticated } from "./auth";
 import {
   allowedRoles,
+  allowedScopes,
   checkResponse,
   isPublicOperation,
   validateBody,
@@ -19,6 +20,27 @@ const forbidden = (roles: string[]) =>
     "FORBIDDEN",
     `Action réservée au rôle : ${roles.join(", ")}.`,
   );
+
+const outOfScope = (scopes: string[]) =>
+  new ApiError(
+    403,
+    "FORBIDDEN",
+    scopes.length > 0
+      ? `Action réservée aux jetons de portée : ${scopes.join(", ")}.`
+      : "Ce jeton a une portée limitée qui ne couvre pas cette action.",
+  );
+
+/**
+ * Règle des portées (D38), dans les deux sens, pour les opérations PRIVÉES (les
+ * publiques ne lisent aucun jeton) : une opération qui déclare `x-scopes` exige
+ * un jeton qui porte l'une d'elles ; un jeton qui porte une portée n'atteint QUE
+ * les opérations privées qui la déclarent. Un jeton de compte n'a pas de portée :
+ * il passe partout où son rôle passe, sauf sur une opération réservée à une portée.
+ */
+export function scopeAllows(scopes: string[], tokenScope?: string): boolean {
+  if (scopes.length === 0 && tokenScope === undefined) return true;
+  return tokenScope !== undefined && scopes.includes(tokenScope);
+}
 
 function readParams(c: Context<Env>, operationId: string) {
   c.set("operationId", operationId);
@@ -53,6 +75,7 @@ export function operation<P = Record<string, unknown>>(
       `${operationId} ne déclare aucun rôle (x-roles) dans le contrat.`,
     );
   }
+  const scopes = allowedScopes(operationId);
   return async (c: Context<Env>) => {
     c.set("operationId", operationId);
     const auth = c.get("auth");
@@ -60,6 +83,11 @@ export function operation<P = Record<string, unknown>>(
     // Contrôle du rôle ICI, pour toutes les routes : impossible de l'oublier
     // dans un handler, puisque le handler ne s'exécute pas sans lui.
     if (!roles.includes(auth.role)) throw forbidden(roles);
+    // Puis la portée, au même endroit et pour la même raison (D38). Seconde
+    // barrière : un jeton partenaire est déjà refusé par `x-roles` partout
+    // ailleurs, mais une route qui ajouterait `partner` à ses rôles sans déclarer
+    // sa portée resterait fermée au jeton limité.
+    if (!scopeAllows(scopes, auth.scope)) throw outOfScope(scopes);
     return handler(c, readParams(c, operationId) as P, auth);
   };
 }

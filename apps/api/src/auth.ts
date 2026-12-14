@@ -6,16 +6,38 @@ import { sign, verify } from "hono/jwt";
 import { JwtTokenExpired } from "hono/utils/jwt/types";
 import { ApiError } from "./errors";
 
-export const ROLES = ["client", "courier", "admin"] as const;
+// `partner` (bloc 2, étape 10, D37) n'est PAS un rôle de compte : il n'existe que
+// dans les jetons partenaires, jamais dans la colonne `users.role`.
+export const ROLES = ["client", "courier", "admin", "partner"] as const;
 export type Role = (typeof ROLES)[number];
 
-/** Qui fait la requête, tel que le jeton VÉRIFIÉ le dit. */
-export type Auth = { userId: string; role: Role };
+/** Portées qu'un jeton limité peut porter (`x-scopes` du contrat, D38). */
+export const SCOPES = ["orders:read"] as const;
+export type Scope = (typeof SCOPES)[number];
+
+/**
+ * Qui fait la requête, tel que le jeton VÉRIFIÉ le dit. `userId` est le `sub` du
+ * jeton : l'id d'un compte, ou celui d'une ligne `partners` pour un partenaire.
+ * `scope` et `restaurantId` n'existent que pour un jeton limité (partenaire).
+ */
+export type Auth = {
+  userId: string;
+  role: Role;
+  scope?: Scope;
+  restaurantId?: string;
+};
 
 export type AuthConfig = { secret: string; ttlSeconds: number };
 
 /** Durée de vie maximale d'un jeton d'accès : 15 minutes (énoncé, D19). */
 export const MAX_TTL_SECONDS = 900;
+
+/**
+ * Durée de vie d'un jeton partenaire : 30 jours (D37). Acceptable parce que le
+ * retrait ne dépend pas de l'expiration : chaque requête relit la ligne
+ * `partners` (D39). Distincte de JWT_TTL_SECONDS, qui reste plafonné à 900.
+ */
+export const PARTNER_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 // L'algorithme est fixé côté serveur, jamais lu dans le jeton : un jeton qui
 // annonce `alg: none` ou un autre algorithme est refusé (étape 3).
@@ -79,6 +101,18 @@ export const tokenExpired = () =>
     "Le jeton a expiré : reconnectez-vous (POST /v1/tokens).",
   );
 
+/**
+ * Partenaire dont l'accès a été retiré (ou dont la ligne n'existe plus), D39.
+ * Comme TOKEN_EXPIRED, on le dit : la réponse dit au partenaire quoi faire et
+ * n'aide pas à fabriquer un jeton (il faut déjà un jeton bien signé pour la voir).
+ */
+export const tokenRevoked = () =>
+  new ApiError(
+    401,
+    "TOKEN_REVOKED",
+    "L'accès de ce partenaire a été retiré : ce jeton n'est plus valable.",
+  );
+
 export function signAccessToken(
   auth: Auth,
   config: AuthConfig,
@@ -92,6 +126,30 @@ export function signAccessToken(
       exp: now + config.ttlSeconds,
     },
     config.secret,
+    ALG,
+  );
+}
+
+/**
+ * Jeton partenaire (D37) : même clé et même algorithme que les jetons de compte.
+ * Il dit ce qu'il autorise (`scope`) et sur quoi (`restaurantId`), et qui le porte
+ * (`sub`, l'id du partenaire). Aucun nom ni donnée personnelle : lisible sans la clé.
+ */
+export function signPartnerToken(
+  partner: { partnerId: string; restaurantId: string },
+  secret: string,
+  now = Math.floor(Date.now() / 1000),
+): Promise<string> {
+  return sign(
+    {
+      sub: partner.partnerId,
+      role: "partner",
+      scope: "orders:read",
+      restaurantId: partner.restaurantId,
+      iat: now,
+      exp: now + PARTNER_TTL_SECONDS,
+    },
+    secret,
     ALG,
   );
 }
@@ -127,25 +185,40 @@ export async function verifyAccessToken(
     }
     throw unauthenticated();
   }
-  const { sub, role, exp } = payload;
+  const { sub, role, exp, scope, restaurantId } = payload;
   if (
     // hono ne contrôle `exp` que s'il est présent : sans lui, un jeton
     // correctement signé serait valable pour toujours (D19).
     typeof exp !== "number" ||
     typeof sub !== "string" ||
     !UUID.test(sub) ||
-    !ROLES.includes(role as Role)
+    !ROLES.includes(role as Role) ||
+    // Une portée inconnue n'est pas « aucune portée » : le jeton est mal formé.
+    (scope !== undefined && !SCOPES.includes(scope as Scope)) ||
+    // Le restaurant n'a de sens que pour un partenaire, et il lui est obligatoire.
+    (role === "partner"
+      ? typeof restaurantId !== "string" || !UUID.test(restaurantId)
+      : restaurantId !== undefined)
   ) {
     throw unauthenticated();
   }
-  return { userId: sub, role: role as Role };
+  return {
+    userId: sub,
+    role: role as Role,
+    ...(scope !== undefined && { scope: scope as Scope }),
+    ...(role === "partner" && { restaurantId: restaurantId as string }),
+  };
 }
 
 /**
  * Lit le jeton s'il y en a un, sans rien refuser : c'est `operation()` qui
  * exige un jeton (privé par défaut) et `publicOperation()` qui s'en passe.
+ * `partnerIsActive` relit la ligne d'un partenaire à CHAQUE requête (D39).
  */
-export function authenticate(config: AuthConfig): MiddlewareHandler<{
+export function authenticate(
+  config: AuthConfig,
+  partnerIsActive: (partnerId: string) => Promise<boolean>,
+): MiddlewareHandler<{
   Variables: { auth?: Auth; authError?: ApiError };
 }> {
   return async (c, next) => {
@@ -155,7 +228,14 @@ export function authenticate(config: AuthConfig): MiddlewareHandler<{
       const token = /^Bearer +(\S+)$/i.exec(header)?.[1];
       try {
         if (!token) throw unauthenticated();
-        c.set("auth", await verifyAccessToken(token, config));
+        const auth = await verifyAccessToken(token, config);
+        // La signature dit qui appelle et ce qu'il peut faire ; la ligne
+        // `partners` dit si c'est encore permis. Retrait immédiat, sans changer
+        // la clé ni toucher aux autres jetons. Un compte ne paie pas cette lecture.
+        if (auth.role === "partner" && !(await partnerIsActive(auth.userId))) {
+          throw tokenRevoked();
+        }
+        c.set("auth", auth);
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         c.set("authError", err);
