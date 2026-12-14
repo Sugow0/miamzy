@@ -220,7 +220,15 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Modifier son profil
+         * @description Son propre profil seulement, admin compris : le profil d'un autre donne
+         *     404 `USER_NOT_FOUND`, comme un compte inexistant. Seuls `firstName` et
+         *     `phone` se modifient ici ; tout autre champ (`role`, `email`,
+         *     `password`, `id`…) est refusé en 422 et rien n'est modifié. Au moins un
+         *     champ est requis.
+         */
+        patch: operations["updateUser"];
         trace?: never;
     };
     "/v1/restaurants/{id}/orders": {
@@ -247,15 +255,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /**
-         * Modifier son profil
-         * @description Son propre profil seulement, admin compris : le profil d'un autre donne
-         *     404 `USER_NOT_FOUND`, comme un compte inexistant. Seuls `firstName` et
-         *     `phone` se modifient ici ; tout autre champ (`role`, `email`,
-         *     `password`, `id`…) est refusé en 422 et rien n'est modifié. Au moins un
-         *     champ est requis.
-         */
-        patch: operations["updateUser"];
+        patch?: never;
         trace?: never;
     };
 }
@@ -931,38 +931,6 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
-    listRestaurantOrders: {
-        parameters: {
-            query?: {
-                /** @description Taille de page. Défaut 20, maximum 100 (au-delà : 400). */
-                limit?: components["parameters"]["Limit"];
-                /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
-                cursor?: components["parameters"]["Cursor"];
-            };
-            header?: never;
-            path: {
-                id: components["parameters"]["IdPath"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Une page des commandes du restaurant du jeton. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PartnerOrderPage"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            429: components["responses"]["TooManyRequests"];
-        };
-    };
     updateUser: {
         parameters: {
             query?: never;
@@ -992,6 +960,38 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listRestaurantOrders: {
+        parameters: {
+            query?: {
+                /** @description Taille de page. Défaut 20, maximum 100 (au-delà : 400). */
+                limit?: components["parameters"]["Limit"];
+                /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Une page des commandes du restaurant du jeton. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerOrderPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
         };
     };

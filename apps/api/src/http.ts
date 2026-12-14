@@ -31,11 +31,11 @@ const outOfScope = (scopes: string[]) =>
   );
 
 /**
- * Règle des portées (D38), dans les deux sens : une opération qui déclare
- * `x-scopes` exige un jeton qui porte l'une d'elles ; un jeton qui porte une
- * portée n'atteint QUE les opérations qui la déclarent. Un jeton de compte n'a
- * pas de portée : il passe partout où son rôle passe, sauf sur une opération
- * réservée à une portée.
+ * Règle des portées (D38), dans les deux sens, pour les opérations PRIVÉES (les
+ * publiques ne lisent aucun jeton) : une opération qui déclare `x-scopes` exige
+ * un jeton qui porte l'une d'elles ; un jeton qui porte une portée n'atteint QUE
+ * les opérations privées qui la déclarent. Un jeton de compte n'a pas de portée :
+ * il passe partout où son rôle passe, sauf sur une opération réservée à une portée.
  */
 export function scopeAllows(scopes: string[], tokenScope?: string): boolean {
   if (scopes.length === 0 && tokenScope === undefined) return true;

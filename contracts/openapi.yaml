@@ -17,11 +17,13 @@ info:
       autorisés (`client`, `courier`, `admin`). Un autre rôle reçoit 403. Une
       opération privée sans `x-roles` est refusée au démarrage de l'API : une
       route nouvelle est fermée tant qu'on n'a pas dit à qui elle s'ouvre.
-    - Portées (2.5.0) : une opération ouverte à un jeton limité déclare dans
-      `x-scopes` les portées qu'elle accepte (`orders:read`). Un jeton qui porte
-      une portée (jeton partenaire) n'atteint QUE les opérations qui la
-      déclarent ; une opération qui déclare `x-scopes` exige un jeton qui porte
-      l'une d'elles. Sinon : 403 `FORBIDDEN`.
+    - Portées (2.5.0) : une opération privée ouverte à un jeton limité déclare
+      dans `x-scopes` les portées qu'elle accepte (`orders:read`). Parmi les
+      opérations privées, un jeton qui porte une portée (jeton partenaire)
+      n'atteint QUE celles qui la déclarent ; une opération qui déclare
+      `x-scopes` exige un jeton qui porte l'une d'elles. Sinon : 403
+      `FORBIDDEN`. Les opérations publiques (`security: []`) ne lisent aucun
+      jeton : la règle ne s'y applique pas.
 
     Historique :
     - 2.5.0 (additif) : jeton partenaire en lecture seule (rôle `partner`,
@@ -508,44 +510,6 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
-  /v1/restaurants/{id}/orders:
-    get:
-      tags: [partners]
-      operationId: listRestaurantOrders
-      x-roles: [partner]
-      x-scopes: ["orders:read"]
-      summary: Lister les commandes d'un restaurant (partenaire, lecture seule)
-      description: |
-        Réservé au jeton partenaire de portée `orders:read` (2.5.0). Un compte
-        (client, livreur, admin) reçoit 403. Le restaurant est celui du jeton :
-        un autre `{id}` donne 404 `RESTAURANT_NOT_FOUND`, la même réponse que
-        pour un restaurant qui n'existe pas (on ne révèle pas son existence).
-        Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
-        Minimisation des données : une commande vue par un partenaire ne porte
-        ni l'identifiant du client ni celui du livreur (`PartnerOrder`).
-        Un partenaire dont l'accès a été retiré reçoit 401 `TOKEN_REVOKED`.
-      parameters:
-        - $ref: "#/components/parameters/IdPath"
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Cursor"
-      responses:
-        "200":
-          description: Une page des commandes du restaurant du jeton.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PartnerOrderPage"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-
     patch:
       tags: [users]
       operationId: updateUser
@@ -582,6 +546,44 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/restaurants/{id}/orders:
+    get:
+      tags: [partners]
+      operationId: listRestaurantOrders
+      x-roles: [partner]
+      x-scopes: ["orders:read"]
+      summary: Lister les commandes d'un restaurant (partenaire, lecture seule)
+      description: |
+        Réservé au jeton partenaire de portée `orders:read` (2.5.0). Un compte
+        (client, livreur, admin) reçoit 403. Le restaurant est celui du jeton :
+        un autre `{id}` donne 404 `RESTAURANT_NOT_FOUND`, la même réponse que
+        pour un restaurant qui n'existe pas (on ne révèle pas son existence).
+        Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+        Minimisation des données : une commande vue par un partenaire ne porte
+        ni l'identifiant du client ni celui du livreur (`PartnerOrder`).
+        Un partenaire dont l'accès a été retiré reçoit 401 `TOKEN_REVOKED`.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Une page des commandes du restaurant du jeton.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartnerOrderPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
