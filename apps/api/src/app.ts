@@ -11,6 +11,8 @@ import {
   rateLimit,
 } from "./rate-limit";
 import { adminRoutes } from "./routes/admin";
+import { delegatedOrdersRoutes } from "./routes/delegated-orders";
+import { oauthRoutes } from "./routes/oauth";
 import { ordersRoutes } from "./routes/orders";
 import { partnerOrdersRoutes } from "./routes/partner-orders";
 import { paymentsRoutes } from "./routes/payments";
@@ -54,17 +56,20 @@ export function createApp(sql: SQL, options: AppOptions) {
   app.route("/v1/orders", ordersRoutes(sql));
   app.route("/v1/orders", paymentsRoutes(sql));
   app.route("/v1/users", usersRoutes(sql));
+  app.route("/v1/users", delegatedOrdersRoutes(sql));
   app.route("/v1/admin", adminRoutes(sql));
   app.route("/v1/restaurants", restaurantsRoutes(sql));
   app.route("/v1/restaurants", partnerOrdersRoutes(sql));
+  // UN seul garde anti force brute pour les deux portes qui vérifient un mot de
+  // passe (connexion, page d'autorisation, D41) : leurs échecs s'additionnent.
+  const loginGuard = createLoginGuard(options.loginGuard);
   app.route(
     "/v1/tokens",
-    tokensRoutes(
-      sql,
-      options.auth,
-      createLoginGuard(options.loginGuard),
-      limit.trustProxy,
-    ),
+    tokensRoutes(sql, options.auth, loginGuard, limit.trustProxy),
+  );
+  app.route(
+    "/v1/oauth",
+    oauthRoutes(sql, options.auth, loginGuard, limit.trustProxy),
   );
 
   app.notFound((c) =>

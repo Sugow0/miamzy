@@ -6,9 +6,16 @@ import { sign, verify } from "hono/jwt";
 import { JwtTokenExpired } from "hono/utils/jwt/types";
 import { ApiError } from "./errors";
 
-// `partner` (bloc 2, étape 10, D37) n'est PAS un rôle de compte : il n'existe que
-// dans les jetons partenaires, jamais dans la colonne `users.role`.
-export const ROLES = ["client", "courier", "admin", "partner"] as const;
+// `partner` (bloc 2, étape 10, D37) et `delegate` (bloc 2, étape 12, D41) ne sont
+// PAS des rôles de compte : ils n'existent que dans les jetons limités (partenaire,
+// application autorisée par un client), jamais dans la colonne `users.role`.
+export const ROLES = [
+  "client",
+  "courier",
+  "admin",
+  "partner",
+  "delegate",
+] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Portées qu'un jeton limité peut porter (`x-scopes` du contrat, D38). */
@@ -17,14 +24,18 @@ export type Scope = (typeof SCOPES)[number];
 
 /**
  * Qui fait la requête, tel que le jeton VÉRIFIÉ le dit. `userId` est le `sub` du
- * jeton : l'id d'un compte, ou celui d'une ligne `partners` pour un partenaire.
- * `scope` et `restaurantId` n'existent que pour un jeton limité (partenaire).
+ * jeton : l'id d'un compte, celui d'une ligne `partners` pour un partenaire, ou
+ * celui d'une ligne `oauth_grants` (l'accord) pour un jeton délégué.
+ * `scope` n'existe que pour un jeton limité ; `restaurantId` que pour un
+ * partenaire ; `ownerId` (le client dont l'application lit les commandes) que
+ * pour un jeton délégué.
  */
 export type Auth = {
   userId: string;
   role: Role;
   scope?: Scope;
   restaurantId?: string;
+  ownerId?: string;
 };
 
 export type AuthConfig = { secret: string; ttlSeconds: number };
@@ -38,6 +49,13 @@ export const MAX_TTL_SECONDS = 900;
  * `partners` (D39). Distincte de JWT_TTL_SECONDS, qui reste plafonné à 900.
  */
 export const PARTNER_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+/**
+ * Durée de vie d'un jeton délégué : 1 heure (D41). Le retrait par le client est
+ * immédiat (relecture de `oauth_grants`, D42) ; la durée borne seulement un jeton
+ * oublié. Sans jeton de rafraîchissement, l'application redemande l'accord ensuite.
+ */
+export const DELEGATE_TTL_SECONDS = 60 * 60;
 
 // L'algorithme est fixé côté serveur, jamais lu dans le jeton : un jeton qui
 // annonce `alg: none` ou un autre algorithme est refusé (étape 3).
@@ -155,6 +173,30 @@ export function signPartnerToken(
 }
 
 /**
+ * Jeton délégué (D41) : même clé et même algorithme. `sub` est l'id de l'ACCORD
+ * (ce qu'on retire), `userId` le client dont il lit les commandes. Aucun nom ni
+ * donnée personnelle : lisible sans la clé (D18).
+ */
+export function signDelegateToken(
+  grant: { grantId: string; userId: string },
+  secret: string,
+  now = Math.floor(Date.now() / 1000),
+): Promise<string> {
+  return sign(
+    {
+      sub: grant.grantId,
+      role: "delegate",
+      scope: "orders:read",
+      userId: grant.userId,
+      iat: now,
+      exp: now + DELEGATE_TTL_SECONDS,
+    },
+    secret,
+    ALG,
+  );
+}
+
+/**
  * hono vérifie `exp` AVANT la signature : un jeton forgé et expiré lèverait
  * « expiré ». On ne dit « expiré » que si la signature est bonne, sinon un faux
  * jeton recevrait « reconnectez-vous » au lieu du refus générique (D20).
@@ -185,7 +227,7 @@ export async function verifyAccessToken(
     }
     throw unauthenticated();
   }
-  const { sub, role, exp, scope, restaurantId } = payload;
+  const { sub, role, exp, scope, restaurantId, userId } = payload;
   if (
     // hono ne contrôle `exp` que s'il est présent : sans lui, un jeton
     // correctement signé serait valable pour toujours (D19).
@@ -198,7 +240,11 @@ export async function verifyAccessToken(
     // Le restaurant n'a de sens que pour un partenaire, et il lui est obligatoire.
     (role === "partner"
       ? typeof restaurantId !== "string" || !UUID.test(restaurantId)
-      : restaurantId !== undefined)
+      : restaurantId !== undefined) ||
+    // Le client n'a de sens que pour un jeton délégué, qui l'exige, avec sa portée.
+    (role === "delegate"
+      ? typeof userId !== "string" || !UUID.test(userId) || scope === undefined
+      : userId !== undefined)
   ) {
     throw unauthenticated();
   }
@@ -207,6 +253,7 @@ export async function verifyAccessToken(
     role: role as Role,
     ...(scope !== undefined && { scope: scope as Scope }),
     ...(role === "partner" && { restaurantId: restaurantId as string }),
+    ...(role === "delegate" && { ownerId: (userId as string).toLowerCase() }),
   };
 }
 

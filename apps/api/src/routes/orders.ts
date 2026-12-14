@@ -112,6 +112,11 @@ function ownOrders(sql: SQL, auth: Auth) {
       // Il n'arrive pas ici (x-roles le refuse avant), mais si cela changeait,
       // il ne verrait rien plutôt que les commandes d'un autre (D37).
       return sql`false`;
+    case "delegate":
+      // Un jeton délégué n'est pas un compte non plus (son `userId` est l'id
+      // d'un accord) : il lit les commandes du client par SA route (D41).
+      // Si une route existante l'acceptait par erreur, il ne verrait rien.
+      return sql`false`;
     default: {
       // Un rôle ajouté à ROLES sans être traité ici casse la compilation.
       const unhandled: never = auth.role;

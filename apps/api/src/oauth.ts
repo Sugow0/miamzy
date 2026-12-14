@@ -1,0 +1,176 @@
+// Écran d'autorisation (bloc 2, étape 12, D41 et D42) : applications tierces
+// enregistrées, accords donnés par les clients, codes d'autorisation à usage
+// unique. Utilisé par les routes `/v1/oauth/*`, par le script `oauth:register` et
+// par les tests.
+
+import { createHash, randomBytes } from "node:crypto";
+import type { SQL } from "bun";
+import { DECOY_HASH, passwordMatches } from "./credentials";
+import { hashPassword } from "./passwords";
+
+/** Seule portée qu'une application peut demander aujourd'hui. */
+export const OAUTH_SCOPE = "orders:read";
+
+/** Durée de validité d'un code d'autorisation (D41) : le temps d'une redirection. */
+export const CODE_TTL_SECONDS = 60;
+
+/** 32 octets aléatoires en base64url : un code ou un secret impossible à deviner. */
+export const randomToken = () => randomBytes(32).toString("base64url");
+
+/**
+ * Empreinte d'un code : le code lui-même n'est jamais écrit en base. SHA-256 et
+ * non Argon2 : on retrouve le code PAR son empreinte (il faut un calcul sans
+ * sel), et 32 octets aléatoires ne se devinent pas, même avec un calcul rapide.
+ */
+export const codeHash = (code: string) =>
+  createHash("sha256").update(code).digest("hex");
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Contrôle l'adresse de retour d'une application qu'on enregistre. Renvoie la
+ * raison du refus, ou null si elle est acceptable. Elle est gardée TELLE QUELLE :
+ * la comparaison avec celle d'une demande se fait au caractère près.
+ */
+export function redirectUriProblem(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return "ce n'est pas une adresse web absolue";
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    return "seuls http et https sont acceptés";
+  }
+  // En clair, le code d'autorisation passerait sur le réseau : https, sauf sur
+  // la machine elle-même (développement, preuve).
+  if (url.protocol === "http:" && !LOOPBACK.has(url.hostname)) {
+    return "https obligatoire, sauf pour localhost";
+  }
+  // RFC 6749, 3.1.2 : pas de fragment. Pas d'identifiants dans l'adresse non plus.
+  if (value.includes("#")) return "pas de fragment (#)";
+  if (url.username || url.password) return "pas d'identifiants dans l'adresse";
+  // Code 0 à 32 (contrôles et espace) ou 127 : rien de tout cela dans une adresse.
+  const invisible = [...value].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 32 || code === 127;
+  });
+  if (value.length > 2048 || invisible) {
+    return "2048 caractères au plus, sans espace ni caractère de contrôle";
+  }
+  return null;
+}
+
+/**
+ * Enregistre une application. Le secret est renvoyé UNE fois et n'est gardé que
+ * haché (Argon2id, comme un mot de passe : D15) ; perdu, on enregistre à nouveau.
+ */
+export async function registerClient(
+  sql: SQL,
+  name: string,
+  redirectUri: string,
+): Promise<{ clientId: string; clientSecret: string }> {
+  const clientSecret = randomToken();
+  const [row] = await sql`
+    INSERT INTO oauth_clients (name, redirect_uri, secret_hash)
+    VALUES (${name}, ${redirectUri}, ${await hashPassword(clientSecret)})
+    RETURNING id`;
+  return { clientId: row.id, clientSecret };
+}
+
+export type OauthClient = { id: string; name: string; redirectUri: string };
+
+/** L'application telle qu'enregistrée, ou null si l'id est inconnu. */
+export async function findClient(
+  sql: SQL,
+  clientId: string,
+): Promise<OauthClient | null> {
+  const [row] = await sql`
+    SELECT id, name, redirect_uri FROM oauth_clients WHERE id = ${clientId}`;
+  return row
+    ? { id: row.id, name: row.name, redirectUri: row.redirect_uri }
+    : null;
+}
+
+/**
+ * L'application si son secret est le bon, null sinon. Application inconnue :
+ * le secret est quand même vérifié contre un hash leurre, même temps de réponse
+ * (même raison que pour la connexion, D18).
+ */
+export async function authenticateClient(
+  sql: SQL,
+  clientId: string,
+  secret: string,
+): Promise<OauthClient | null> {
+  const [row] = await sql`
+    SELECT id, name, redirect_uri, secret_hash FROM oauth_clients
+    WHERE id = ${clientId}`;
+  const ok = await passwordMatches(
+    secret,
+    row ? row.secret_hash : await DECOY_HASH,
+  );
+  return row && ok
+    ? { id: row.id, name: row.name, redirectUri: row.redirect_uri }
+    : null;
+}
+
+/**
+ * Le client a dit oui : un accord, et un code à usage unique de 60 secondes qui
+ * le désigne. Les deux lignes, ou aucune. Le code n'est renvoyé qu'ici.
+ */
+export async function grantWithCode(
+  sql: SQL,
+  userId: string,
+  clientId: string,
+): Promise<{ grantId: string; code: string }> {
+  const code = randomToken();
+  const grantId = await sql.begin(async (tx) => {
+    const [grant] = await tx`
+      INSERT INTO oauth_grants (user_id, client_id, scope)
+      VALUES (${userId}, ${clientId}, ${OAUTH_SCOPE})
+      RETURNING id`;
+    await tx`
+      INSERT INTO oauth_codes (code_hash, grant_id, expires_at)
+      VALUES (${codeHash(code)}, ${grant.id}, now() + make_interval(secs => ${CODE_TTL_SECONDS}))`;
+    return grant.id as string;
+  });
+  return { grantId, code };
+}
+
+/**
+ * Échange un code contre l'accord qu'il désigne, une seule fois (D41). null si
+ * le code est inconnu, émis pour une autre application, expiré, déjà utilisé, ou
+ * si l'accord a été retiré entre-temps.
+ *
+ * Un code présenté une SECONDE fois a peut-être été volé (journal, historique du
+ * navigateur) : l'accord est retiré, donc le jeton déjà émis avec ce code est
+ * refusé lui aussi (RFC 6749, 4.1.2). La transaction se termine normalement (on
+ * renvoie null au lieu de lever) pour que ce retrait soit bien écrit.
+ */
+export async function redeemCode(
+  sql: SQL,
+  code: string,
+  clientId: string,
+): Promise<{ grantId: string; userId: string } | null> {
+  return sql.begin(async (tx) => {
+    // FOR UPDATE : deux échanges simultanés du même code passent l'un après
+    // l'autre ; le second voit `used_at` posé par le premier.
+    const [row] = await tx`
+      SELECT c.id, c.grant_id, c.used_at, c.expires_at <= now() AS expired,
+             g.client_id, g.user_id, g.revoked_at
+      FROM oauth_codes c JOIN oauth_grants g ON g.id = c.grant_id
+      WHERE c.code_hash = ${codeHash(code)}
+      FOR UPDATE OF c`;
+    // Le code d'une autre application n'est pas consommé : elle ne l'a pas reçu.
+    if (!row || row.client_id !== clientId) return null;
+    if (row.used_at !== null) {
+      await tx`
+        UPDATE oauth_grants SET revoked_at = now()
+        WHERE id = ${row.grant_id} AND revoked_at IS NULL`;
+      return null;
+    }
+    if (row.expired || row.revoked_at !== null) return null;
+    await tx`UPDATE oauth_codes SET used_at = now() WHERE id = ${row.id}`;
+    return { grantId: row.grant_id as string, userId: row.user_id as string };
+  });
+}
