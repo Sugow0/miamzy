@@ -1,0 +1,60 @@
+# Bloc 2, étape 5 : routes réservées
+
+### A. GET /v1/admin/orders avec le jeton de l'admin : 200, tous les clients
+HTTP/1.1 200 OK
+100 commandes sur cette page, 100 clients différents, page suivante : true
+(pour comparer, client1 avec GET /v1/orders : 25 commandes, 1 client)
+
+### B. GET /v1/admin/orders avec le jeton d'un client : 403
+$ curl -si http://localhost:3100/v1/admin/orders -H Authorization: Bearer <jeton>
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:51:21 GMT
+Content-Length: 91
+
+{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Action réservée au rôle : admin.",
+    "details": []
+  }
+}
+
+### C. GET /v1/admin/orders sans jeton : 401
+$ curl -si http://localhost:3100/v1/admin/orders
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:51:21 GMT
+Content-Length: 143
+
+{
+  "error": {
+    "code": "UNAUTHENTICATED",
+    "message": "Authentification requise : envoyez un jeton valide dans l'en-tête Authorization.",
+    "details": []
+  }
+}
+
+### D. Passer une commande à « livrée » : le livreur oui, le client non
+commande 01a26721-3765-7a96-a704-e31404850031 : client client1@miamzy.test, livreur livreur@miamzy.test, statut paid
+
+### D1. le client (propriétaire de la commande) tente PATCH status=delivered : 403
+$ curl -si -X PATCH http://localhost:3100/v1/orders/01a26721-3765-7a96-a704-e31404850031 -H content-type: application/json -H Authorization: Bearer <jeton> -d {"status":"delivered"}
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 21:51:21 GMT
+Content-Length: 93
+
+{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Action réservée au rôle : courier.",
+    "details": []
+  }
+}
+statut en base après la tentative du client : paid
+
+### D2. le livreur : 200
+HTTP/1.1 200 OK
+statut en base : delivered
+le livreur recommence : 409 (déjà livrée)

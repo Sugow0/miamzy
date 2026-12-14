@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { type Auth, unauthenticated } from "./auth";
 import {
+  allowedRoles,
   checkResponse,
   isPublicOperation,
   validateBody,
@@ -11,6 +12,13 @@ import { ApiError, errorBody } from "./errors";
 export type Env = {
   Variables: { operationId?: string; auth?: Auth; authError?: ApiError };
 };
+
+const forbidden = (roles: string[]) =>
+  new ApiError(
+    403,
+    "FORBIDDEN",
+    `Action réservée au rôle : ${roles.join(", ")}.`,
+  );
 
 function readParams(c: Context<Env>, operationId: string) {
   c.set("operationId", operationId);
@@ -37,10 +45,21 @@ export function operation<P = Record<string, unknown>>(
       `${operationId} est publique dans le contrat : utilisez publicOperation().`,
     );
   }
+  // Refus par défaut (D25) : une route privée sans `x-roles` dans le contrat
+  // n'est ouverte à personne, donc l'API refuse de démarrer plutôt que de deviner.
+  const roles = allowedRoles(operationId);
+  if (roles.length === 0) {
+    throw new Error(
+      `${operationId} ne déclare aucun rôle (x-roles) dans le contrat.`,
+    );
+  }
   return async (c: Context<Env>) => {
     c.set("operationId", operationId);
     const auth = c.get("auth");
     if (!auth) throw c.get("authError") ?? unauthenticated();
+    // Contrôle du rôle ICI, pour toutes les routes : impossible de l'oublier
+    // dans un handler, puisque le handler ne s'exécute pas sans lui.
+    if (!roles.includes(auth.role)) throw forbidden(roles);
     return handler(c, readParams(c, operationId) as P, auth);
   };
 }

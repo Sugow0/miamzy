@@ -669,3 +669,77 @@ L'admin **lit** toute commande mais sa liste reste la sienne : la liste de toute
 - Le 404 rend le diagnostic plus difficile pour un client honnête qui se trompe de compte.
 
 **Preuve de l'étape 4** (`preuves/bloc2/etape-4/`, rejouable sur une base fraîchement seedée) : les mêmes requêtes avec `client1` et `client2`, côte à côte : chacun liste ses 25 commandes (1 seul client distinct), lit sa commande et son profil (200) et reçoit 404 pour ceux de l'autre ; `client2` lisant la commande de `client1` reçoit le même corps qu'une commande inexistante ; `client1` paie la commande en attente de `client2` → 404, 0 paiement, toujours `pending` ; témoin : `client2` la paie → 201, `paid`. Livreur : ses livraisons seulement (404 sur une commande qu'il ne livre pas) ; admin : liste vide, mais lit toute commande et tout profil. Limite d'affichage : `printf` aligne en octets, les lettres accentuées décalent la colonne d'un caractère.
+
+## D25 – Où vit le contrôle du rôle (bloc 2, étape 5)
+**Question de l'énoncé : où placez-vous le contrôle pour ne jamais l'oublier sur une nouvelle route ?**
+
+**Choix :** **dans le contrat, appliqué à un seul endroit du code.**
+- Chaque opération privée du contrat déclare ses rôles : `x-roles: [client]`, `x-roles: [admin]`… (extension OpenAPI, contrat 2.1.0).
+- `operation()` (`src/http.ts`), par lequel passe **toute** route privée, lit ces rôles et refuse un autre rôle en **403 `FORBIDDEN`** (« Action réservée au rôle : admin. ») **avant** la lecture des paramètres, du corps et de la base. Le handler ne s'exécute pas sans ce contrôle : on ne peut pas l'oublier dans un handler.
+- **Refus par défaut :** une opération privée sans `x-roles` n'est ouverte à personne. Plutôt que de deviner, l'API **refuse de démarrer** (« getUser ne déclare aucun rôle (x-roles) dans le contrat. »). Une nouvelle route est fermée tant qu'on n'a pas écrit à qui elle s'ouvre.
+
+Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → rôle (403) → paramètres (400) → corps (422) → handler → ressource de l'appelant ou non (404).
+
+**Rôles par opération :**
+
+| Opération | `x-roles` |
+|---|---|
+| `listOrders`, `getOrder`, `getUser` | `client`, `courier`, `admin` |
+| `createOrder`, `payOrder` | `client` |
+| `updateOrderStatus` (`PATCH /v1/orders/{id}`) | `courier` |
+| `adminListOrders` (`GET /v1/admin/orders`) | `admin` |
+| `createUser`, `createToken` | aucun (publiques, `security: []`) |
+
+**Parce que :**
+- Le cas 5 du cours (« le bouton n'apparaît que pour l'admin ») montre une règle placée au mauvais endroit, dans le front. Ici, la règle est dans le contrat (lisible par tous, relue en revue) et appliquée par le serveur.
+- Un contrôle écrit dans chaque handler (`if (auth.role !== "admin")`) s'oublie à la première route copiée-collée. Un contrôle qui fait partie du passage obligé ne s'oublie pas.
+- 403 et non 404 : la route est dans le contrat public, son existence n'est pas un secret (D24).
+
+**Écarté :**
+- Un middleware par préfixe d'URL (`/v1/admin/*` réservé à l'admin) : la règle dépend du nom du chemin, et une route admin rangée ailleurs serait ouverte.
+- Une liste de rôles dans le code, à côté du contrat : deux sources qui peuvent diverger. Le contrat est déjà la source de vérité (D5).
+- Un rôle par défaut (« tous les connectés ») quand `x-roles` manque : c'est l'ouverture par défaut que l'énoncé demande d'éviter.
+
+**Vérifié** (`test/roles.test.ts`, 4 tests) : un livreur et un admin qui créent une commande → 403 avec le message attendu, 0 commande en base ; un admin qui paie la commande d'un client → 403, 0 paiement ; un livreur qui envoie un corps illisible reçoit 403 et non 400 (le rôle passe avant le corps) ; témoin : le client crée sa commande (201).
+
+**Sabotage** (sur une copie de sauvegarde, restaurée ensuite) : retirer `x-roles` de `getUser` dans le contrat. Résultat : 27 tests rouges, **tous** avec l'erreur « getUser ne déclare aucun rôle (x-roles) dans le contrat. » (l'application refuse de se construire) ; les 6 tests restés verts ne construisent pas d'application (tests unitaires du limiteur). **Pourquoi 33 et non 84** (relevé par la revue de la PR #18) : un fichier de test qui construit l'application dès son chargement (`const call = client()` en tête de fichier) plante à l'import ; Bun le compte comme un échec et n'exécute pas ses tests, qui ne sont donc pas comptés. Rejoué après les corrections de la revue : 30 rouges, 7 verts, « Ran 37 tests across 14 files » sur 100 tests en temps normal, même message d'erreur partout.
+
+**Limites assumées :**
+- `x-roles` est une extension maison : les outils OpenAPI standards (générateurs de clients, documentation) l'affichent sans la comprendre.
+- Le rôle vient du jeton : un changement de rôle prend effet à l'expiration du jeton (D18).
+
+## D26 – Les routes réservées (bloc 2, étape 5)
+**Question de l'énoncé : quelles routes sont réservées, et à quel rôle ?**
+
+**Choix :**
+
+| Route | Réservée à | Ce qu'elle fait |
+|---|---|---|
+| `GET /v1/admin/orders` | `admin` | Toutes les commandes de tous les clients, même pagination que `GET /v1/orders` (curseur, 100 au plus). Seule route dont le périmètre est « tout ». |
+| `PATCH /v1/orders/{id}` `{"status":"delivered"}` | `courier` | Passe une commande **qu'il livre** de `paid` à `delivered`. |
+| `POST /v1/orders`, `POST /v1/orders/{id}/payments` | `client` | Commander et payer (un livreur ou un admin reçoit 403). |
+
+**Passage à « livrée » :** une seule instruction SQL fait les trois contrôles, `UPDATE orders SET status = 'delivered' WHERE id = $1 AND courier_id = $moi AND status = 'paid'`, et lit dans le même instantané (CTE) le statut qui explique un refus : pas une de ses livraisons → 404 (comme à l'étape 4) ; une de ses livraisons mais pas payée, ou déjà livrée → 409 `INVALID_STATUS_TRANSITION` avec le statut actuel. Le corps n'accepte que `delivered` (enum du contrat) : un statut inconnu est refusé en 422 avant le handler.
+
+**Parce que :**
+- Une route admin **séparée** plutôt que `GET /v1/orders` qui renverrait tout pour l'admin : un bug sur le rôle dans la route partagée ouvrirait toutes les commandes à n'importe quel client. Ici, la seule route qui renvoie tout est fermée à tout autre rôle par le contrat (D25).
+- La logique de pagination est partagée (`orderPage(sql, params, scope)`), et le périmètre (`scope`) est toujours fourni par la route, jamais par la requête : la route admin passe `true`, la route client passe `user_id = moi`.
+- `UPDATE … WHERE … AND status = 'paid'` en une requête : deux livreurs (ou deux clics) simultanés ne peuvent pas « livrer » deux fois, et il n'y a pas de fenêtre entre la lecture du statut et l'écriture.
+- L'admin ne livre pas (D14) : séparer « voir » et « agir ».
+
+**Écarté :** `POST /v1/orders/{id}/delivery` (un verbe déguisé en ressource ; `PATCH` du statut correspond à ce que demande l'étape 7, « un statut qui n'existe pas : 422 ») ; laisser l'admin changer n'importe quel statut (pas demandé, et un compte admin volé pourrait marquer livrées des commandes jamais livrées).
+
+**Vérifié** (`test/roles.test.ts`, 6 tests de plus, 90 au total) : la route admin renvoie les commandes de Léa **et** de Bob ; client → 403 « Action réservée au rôle : admin. » sans aucune donnée, livreur → 403, sans jeton → 401 ; le livreur passe sa commande payée à `delivered` (base comprise) ; le client → 403 « … rôle : courier. », statut inchangé ; un autre livreur → 404, statut inchangé ; commande `pending` puis déjà `delivered` → 409, statut inchangé.
+
+**Revue de code de la PR #18 (corrections avant fusion) :**
+- **`delivered` était présenté comme additif (2.1.0)** alors qu'un décodeur strict construit sur un contrat précédent le refuse. Choix du groupe : aucune version 2.x n'étant publiée, il rejoint la rupture 2.0.0 déjà assumée (« complété à l'étape 5, avant publication »), avec la restriction de créer et payer au rôle `client`. Vérifié avec `scripts/compat.ts` contre le contrat publié (1.1.0, `main`) : une vraie commande passée à `delivered` → « app TOLÉRANTE : 1 RUPTURE », `/status must be equal to one of the allowed values` ; témoin : la même commande en `paid` → aucune rupture. La 2.1.0 ne garde que l'additif : `x-roles`, 403, deux routes.
+- **Le 409 pouvait citer un statut périmé** (relu par une seconde requête, après un paiement concurrent) : refus et statut viennent maintenant de la même instruction SQL.
+- **`x-roles` mal écrit** (`admn`, ou `admin` sans liste) changeait en silence qui a accès : refus au démarrage (`checkRoles`, testé).
+- **Tests ajoutés** : statut inconnu → 422 et statut inchangé ; l'admin qui livre → 403 ; le second 409 vérifie le code, le message et le statut inchangé.
+- Le script de preuve s'arrête s'il ne trouve pas de commande à livrer, au lieu de « réussir » en envoyant ses requêtes sur `/v1/orders/`.
+
+**Limites assumées :**
+- Aucun historique des changements de statut (qui a livré, quand) : il faudrait une table d'événements.
+- Le livreur ne peut pas annuler une livraison marquée par erreur.
+
+**Preuve de l'étape 5** (`preuves/bloc2/etape-5/`, base fraîchement seedée) : `GET /v1/admin/orders` avec l'admin → 200, 100 commandes de 100 clients différents sur la première page (contre 25 commandes d'un seul client pour `client1` sur `GET /v1/orders`) ; avec un client → 403 `FORBIDDEN` ; sans jeton → 401. Sur une commande de `client1` livrée par le livreur de démo : le client → 403 et statut toujours `paid` ; le livreur → 200 et `delivered` en base ; une seconde fois → 409. **Erreur corrigée :** la première capture annonçait « appartenant à client1 » sans que la requête le garantisse (le livreur livre 1 000 commandes de clients variés) ; la requête filtre maintenant le client et le livreur, et la ligne affiche les deux, lus en base.
