@@ -198,6 +198,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/restaurants/{id}/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lister les commandes d'un restaurant (partenaire, lecture seule)
+         * @description Réservé au jeton partenaire de portée `orders:read` (2.5.0). Un compte
+         *     (client, livreur, admin) reçoit 403. Le restaurant est celui du jeton :
+         *     un autre `{id}` donne 404 `RESTAURANT_NOT_FOUND`, la même réponse que
+         *     pour un restaurant qui n'existe pas (on ne révèle pas son existence).
+         *     Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+         *     Minimisation des données : une commande vue par un partenaire ne porte
+         *     ni l'identifiant du client ni celui du livreur (`PartnerOrder`).
+         *     Un partenaire dont l'accès a été retiré reçoit 401 `TOKEN_REVOKED`.
+         */
+        get: operations["listRestaurantOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -243,6 +270,24 @@ export interface components {
             promoCode?: string;
             currency: components["schemas"]["Currency"];
             createdAt: components["schemas"]["Timestamp"];
+        };
+        /** @description Une commande vue par un partenaire (2.5.0). Ni `userId` ni `courierId` : une application de statistiques n'a pas besoin de savoir qui commande ni qui livre (minimisation des données). */
+        PartnerOrder: {
+            /** Format: uuid */
+            id: string;
+            status: components["schemas"]["OrderStatus"];
+            items: components["schemas"]["OrderItem"][];
+            /** @description Montant payé ou à payer, remise déduite. */
+            totalCents: number;
+            /** @description Remise appliquée, en centimes (0 sans code promo). */
+            discountCents: number;
+            currency: components["schemas"]["Currency"];
+            createdAt: components["schemas"]["Timestamp"];
+        };
+        PartnerOrderPage: {
+            data: components["schemas"]["PartnerOrder"][];
+            /** @description Curseur de la page suivante, `null` s'il n'y en a pas. */
+            nextCursor: string | null;
         };
         OrderPage: {
             data: components["schemas"]["Order"][];
@@ -357,7 +402,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé) ou expiré. `TOKEN_EXPIRED` dit au client de se reconnecter ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
+        /** @description Jeton absent, invalide (signature fausse, modifié, mal formé), expiré ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ; `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré ; tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche dans le jeton. */
         Unauthorized: {
             headers: {
                 [name: string]: unknown;
@@ -375,7 +420,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Le jeton est valide, mais cette route est réservée à d'autres rôles (`x-roles` de l'opération). La route est publique dans ce contrat : répondre 403 ne révèle rien. */
+        /** @description Le jeton est valide, mais cette route est réservée à d'autres rôles (`x-roles` de l'opération) ou à d'autres portées (`x-scopes`, 2.5.0). La route est publique dans ce contrat : répondre 403 ne révèle rien. */
         Forbidden: {
             headers: {
                 [name: string]: unknown;
@@ -393,7 +438,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Ressource inconnue (commande, restaurant, plat ou utilisateur). */
+        /** @description Ressource inconnue (commande, restaurant, plat ou utilisateur), ou ressource d'un autre (même réponse). */
         NotFound: {
             headers: {
                 [name: string]: unknown;
@@ -511,6 +556,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
         };
     };
@@ -568,6 +614,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
         };
@@ -803,6 +850,39 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listRestaurantOrders: {
+        parameters: {
+            query?: {
+                /** @description Taille de page. Défaut 20, maximum 100 (au-delà : 400). */
+                limit?: components["parameters"]["Limit"];
+                /** @description Curseur opaque (champ `nextCursor` de la page précédente). */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Une page des commandes du restaurant du jeton. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerOrderPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
         };
