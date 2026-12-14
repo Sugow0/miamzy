@@ -131,6 +131,14 @@ export const tokenRevoked = () =>
     "L'accès de ce partenaire a été retiré : ce jeton n'est plus valable.",
   );
 
+/** Jeton délégué dont le client a retiré l'accord (ou accord inconnu), D42. */
+export const grantRevoked = () =>
+  new ApiError(
+    401,
+    "TOKEN_REVOKED",
+    "Le client a retiré son accord à cette application : ce jeton n'est plus valable.",
+  );
+
 export function signAccessToken(
   auth: Auth,
   config: AuthConfig,
@@ -258,13 +266,21 @@ export async function verifyAccessToken(
 }
 
 /**
+ * Ce qui dit si un jeton limité vaut encore, relu à CHAQUE requête : la ligne
+ * d'un partenaire (D39), l'accord d'un client à une application (D42).
+ */
+export type RevocationChecks = {
+  partnerIsActive: (partnerId: string) => Promise<boolean>;
+  grantIsActive: (grantId: string, userId: string) => Promise<boolean>;
+};
+
+/**
  * Lit le jeton s'il y en a un, sans rien refuser : c'est `operation()` qui
  * exige un jeton (privé par défaut) et `publicOperation()` qui s'en passe.
- * `partnerIsActive` relit la ligne d'un partenaire à CHAQUE requête (D39).
  */
 export function authenticate(
   config: AuthConfig,
-  partnerIsActive: (partnerId: string) => Promise<boolean>,
+  checks: RevocationChecks,
 ): MiddlewareHandler<{
   Variables: { auth?: Auth; authError?: ApiError };
 }> {
@@ -279,8 +295,19 @@ export function authenticate(
         // La signature dit qui appelle et ce qu'il peut faire ; la ligne
         // `partners` dit si c'est encore permis. Retrait immédiat, sans changer
         // la clé ni toucher aux autres jetons. Un compte ne paie pas cette lecture.
-        if (auth.role === "partner" && !(await partnerIsActive(auth.userId))) {
+        if (
+          auth.role === "partner" &&
+          !(await checks.partnerIsActive(auth.userId))
+        ) {
           throw tokenRevoked();
+        }
+        // De même, l'accord du client dit si l'application peut encore lire :
+        // retiré, il coupe ses jetons à la requête suivante (D42).
+        if (
+          auth.role === "delegate" &&
+          !(await checks.grantIsActive(auth.userId, auth.ownerId ?? ""))
+        ) {
+          throw grantRevoked();
         }
         c.set("auth", auth);
       } catch (err) {

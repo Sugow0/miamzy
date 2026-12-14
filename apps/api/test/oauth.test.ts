@@ -4,7 +4,12 @@ import { decode, sign } from "hono/jwt";
 import { DELEGATE_TTL_SECONDS } from "../src/auth";
 import { checkResponseMediaType } from "../src/contract";
 import { contractGuard, type Env } from "../src/http";
-import { codeHash, redirectUriProblem, registerClient } from "../src/oauth";
+import {
+  codeHash,
+  grantWithCode,
+  redirectUriProblem,
+  registerClient,
+} from "../src/oauth";
 import { issuePartner } from "../src/partners";
 import { hashPassword } from "../src/passwords";
 import {
@@ -542,6 +547,12 @@ describe("le jeton délégué (D41)", () => {
         token,
         json: { firstName: "Pirate" },
       }),
+      // Ni lister ni retirer les accords : c'est le client qui le fait (D42).
+      call(`/v1/users/${w.userId}/grants`, { token }),
+      call(`/v1/users/${w.userId}/grants/${decode(token).payload.sub}`, {
+        method: "DELETE",
+        token,
+      }),
     ]);
     for (const res of [created, paid, ...others]) {
       expect(res.status).toBe(403);
@@ -696,5 +707,211 @@ describe("enregistrer une application (D41)", () => {
     await expect(insert(`${REDIRECT}#x`)).rejects.toThrow(
       "oauth_clients_redirect_uri_web",
     );
+  });
+});
+
+describe("retirer son accord (D42)", () => {
+  const OTHER_REDIRECT = "https://autre.example/cb";
+  let other: { clientId: string; clientSecret: string };
+  let bob: Awaited<ReturnType<typeof makeUser>>;
+
+  beforeEach(async () => {
+    other = await registerClient(sql, "Autre App", OTHER_REDIRECT);
+    bob = await makeUser("client", "Bob");
+  });
+
+  /** Le parcours complet avec la seconde application. */
+  async function otherToken() {
+    const code = await authorize({
+      client_id: other.clientId,
+      redirect_uri: OTHER_REDIRECT,
+    });
+    const res = await exchange({
+      code,
+      client_id: other.clientId,
+      client_secret: other.clientSecret,
+      redirect_uri: OTHER_REDIRECT,
+    });
+    return json(res).access_token as string;
+  }
+  const readOrders = (token: string) =>
+    call(`/v1/users/${w.userId}/orders`, { token });
+  const grantOf = (token: string) => decode(token).payload.sub as string;
+
+  test("la liste : ses accords actifs (application, portée, date), ni ceux d'un autre, ni ceux qu'il a retirés", async () => {
+    const first = await delegateToken();
+    await otherToken();
+    const bobs = await grantWithCode(sql, bob.id, stats.clientId);
+    const gone = await grantWithCode(sql, w.userId, stats.clientId);
+    await sql`UPDATE oauth_grants SET revoked_at = now() WHERE id = ${gone.grantId}`;
+
+    const res = await call(`/v1/users/${w.userId}/grants`);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toHaveLength(2);
+    for (const grant of res.body.data) {
+      expect(Object.keys(grant).sort()).toEqual([
+        "appName",
+        "createdAt",
+        "id",
+        "scope",
+      ]);
+      expect(grant.scope).toBe("orders:read");
+    }
+    // Du plus récent au plus ancien.
+    expect(res.body.data.map((g: { appName: string }) => g.appName)).toEqual([
+      "Autre App",
+      "Stats Repas",
+    ]);
+    expect(res.body.data[1].id).toBe(grantOf(first));
+    expect(res.text).not.toContain(bobs.grantId);
+    expect(res.text).not.toContain(gone.grantId);
+  });
+
+  test("les accords d'un autre : 404, comme un compte inexistant", async () => {
+    await grantWithCode(sql, bob.id, stats.clientId);
+    const res = await call(`/v1/users/${bob.id}/grants`);
+    const nobody = await call(`/v1/users/${UNKNOWN}/grants`);
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("USER_NOT_FOUND");
+    expect(res.text).toBe(nobody.text);
+  });
+
+  test("retirer : 204, puis le jeton de cette application est refusé (401 TOKEN_REVOKED) ; l'autre accord du client continue", async () => {
+    const statsToken = await delegateToken();
+    const otherAppToken = await otherToken();
+    expect((await readOrders(statsToken)).status).toBe(200);
+    expect((await readOrders(otherAppToken)).status).toBe(200);
+
+    const res = await call(
+      `/v1/users/${w.userId}/grants/${grantOf(statsToken)}`,
+      { method: "DELETE" },
+    );
+    expect(res.status).toBe(204);
+    expect(res.text).toBe("");
+
+    const refused = await readOrders(statsToken);
+    expect(refused.status).toBe(401);
+    expect(isErrorShape(refused.body)).toBe(true);
+    expect(refused.body.error.code).toBe("TOKEN_REVOKED");
+    expect(refused.body.data).toBeUndefined();
+    // Les autres ne sont pas touchés : l'autre application, le compte du client.
+    expect((await readOrders(otherAppToken)).status).toBe(200);
+    expect((await call("/v1/orders")).status).toBe(200);
+    const rows = await sql`
+      SELECT c.name, g.revoked_at IS NOT NULL AS revoked
+      FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
+      ORDER BY c.name`;
+    expect(rows).toEqual([
+      { name: "Autre App", revoked: false },
+      { name: "Stats Repas", revoked: true },
+    ]);
+    const list = await call(`/v1/users/${w.userId}/grants`);
+    expect(list.body.data.map((g: { appName: string }) => g.appName)).toEqual([
+      "Autre App",
+    ]);
+  });
+
+  test("retirer l'accord d'un autre client : 404, rien ne change", async () => {
+    const bobs = await grantWithCode(sql, bob.id, stats.clientId);
+    const viaMine = await call(`/v1/users/${w.userId}/grants/${bobs.grantId}`, {
+      method: "DELETE",
+    });
+    const unknown = await call(`/v1/users/${w.userId}/grants/${UNKNOWN}`, {
+      method: "DELETE",
+    });
+    expect(viaMine.status).toBe(404);
+    expect(viaMine.body.error.code).toBe("GRANT_NOT_FOUND");
+    expect(viaMine.text).toBe(unknown.text);
+    const viaHis = await call(`/v1/users/${bob.id}/grants/${bobs.grantId}`, {
+      method: "DELETE",
+    });
+    expect(viaHis.status).toBe(404);
+    expect(viaHis.body.error.code).toBe("USER_NOT_FOUND");
+    const [{ revoked_at }] =
+      await sql`SELECT revoked_at FROM oauth_grants WHERE id = ${bobs.grantId}`;
+    expect(revoked_at).toBeNull();
+  });
+
+  test("retirer deux fois : 204, la date du premier retrait est gardée", async () => {
+    const { grantId } = await grantWithCode(sql, w.userId, stats.clientId);
+    const path = `/v1/users/${w.userId}/grants/${grantId}`;
+    expect((await call(path, { method: "DELETE" })).status).toBe(204);
+    const [{ revoked_at: first }] =
+      await sql`SELECT revoked_at FROM oauth_grants WHERE id = ${grantId}`;
+    expect((await call(path, { method: "DELETE" })).status).toBe(204);
+    const [{ revoked_at: second }] =
+      await sql`SELECT revoked_at FROM oauth_grants WHERE id = ${grantId}`;
+    expect(first).not.toBeNull();
+    expect(second).toEqual(first);
+  });
+
+  test("un livreur ou un admin ne gère pas d'accords : 403", async () => {
+    for (const role of ["courier", "admin"] as const) {
+      const account = await makeUser(role);
+      const res = await call(`/v1/users/${account.id}/grants`, {
+        token: account.token,
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN");
+    }
+  });
+
+  test("révoqué : 401 sur toute route, avant même le refus du rôle (403)", async () => {
+    const token = await delegateToken();
+    await call(`/v1/users/${w.userId}/grants/${grantOf(token)}`, {
+      method: "DELETE",
+    });
+    const res = await createOrder(call, w, { token });
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("TOKEN_REVOKED");
+    expect(await count("orders")).toBe(0);
+  });
+
+  test("un code rejoué retire l'accord : le jeton déjà émis avec lui est refusé", async () => {
+    const code = await authorize();
+    const token = json(await exchange({ code })).access_token as string;
+    expect((await readOrders(token)).status).toBe(200);
+    expect((await exchange({ code })).status).toBe(400);
+    const res = await readOrders(token);
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("TOKEN_REVOKED");
+  });
+
+  test("un jeton bien signé pour un accord inconnu, ou pour l'accord d'un autre client : 401 TOKEN_REVOKED", async () => {
+    const bobs = await grantWithCode(sql, bob.id, stats.clientId);
+    for (const sub of [UNKNOWN, bobs.grantId]) {
+      const token = await signed({
+        sub,
+        role: "delegate",
+        scope: "orders:read",
+        userId: w.userId,
+      });
+      const res = await readOrders(token);
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe("TOKEN_REVOKED");
+    }
+  });
+
+  test("un compte ne paie aucune lecture de plus : oauth_grants n'est relue que pour un jeton délégué", async () => {
+    // Espion qui garde le texte de chaque requête SQL envoyée par l'application.
+    const queries: string[] = [];
+    const spy = new Proxy(sql, {
+      apply(target, thisArg, args) {
+        if (Array.isArray(args[0])) queries.push(args[0].join("?"));
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
+    const spied = client(makeApp({}, spy));
+    const readsGrants = () =>
+      queries.filter((q) => /FROM oauth_grants\s+WHERE id =/.test(q)).length;
+
+    expect((await spied(`/v1/users/${w.userId}`)).status).toBe(200);
+    expect(queries.length).toBeGreaterThan(0);
+    expect(readsGrants()).toBe(0);
+    // Témoin : avec un jeton délégué, l'accord est relu une fois par requête.
+    const token = await delegateToken();
+    await spied(`/v1/users/${w.userId}/orders`, { token });
+    await spied(`/v1/users/${w.userId}/orders`, { token });
+    expect(readsGrants()).toBe(2);
   });
 });

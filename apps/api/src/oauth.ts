@@ -174,3 +174,56 @@ export async function redeemCode(
     return { grantId: row.grant_id as string, userId: row.user_id as string };
   });
 }
+
+/**
+ * Vrai si l'accord existe, appartient bien à ce client et n'a pas été retiré.
+ * Relu à CHAQUE requête d'un jeton délégué (D42), comme la ligne `partners` (D39).
+ */
+export async function grantIsActive(
+  sql: SQL,
+  grantId: string,
+  userId: string,
+): Promise<boolean> {
+  const [row] = await sql`
+    SELECT 1 FROM oauth_grants
+    WHERE id = ${grantId} AND user_id = ${userId} AND revoked_at IS NULL`;
+  return row !== undefined;
+}
+
+export type GrantRow = {
+  id: string;
+  app_name: string;
+  scope: "orders:read";
+  created_at: Date;
+};
+
+/** Les accords ACTIFS d'un client, du plus récent au plus ancien, 100 au plus (D42). */
+export function activeGrants(sql: SQL, userId: string): Promise<GrantRow[]> {
+  return sql`
+    SELECT g.id, c.name AS app_name, g.scope, g.created_at
+    FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
+    WHERE g.user_id = ${userId} AND g.revoked_at IS NULL
+    ORDER BY g.id DESC
+    LIMIT 100`;
+}
+
+/**
+ * Le client retire SON accord : `revoked_at` est posé, rien d'autre ne change
+ * (ni ses autres accords, ni la clé de signature). La ligne est gardée : on sait à
+ * qui l'accès avait été donné, et quand il a été retiré. L'accord d'un autre
+ * client est « inconnu » : la condition `user_id` est dans la requête (D24).
+ */
+export async function revokeGrant(
+  sql: SQL,
+  userId: string,
+  grantId: string,
+): Promise<"revoked" | "already_revoked" | "unknown"> {
+  const [revoked] = await sql`
+    UPDATE oauth_grants SET revoked_at = now()
+    WHERE id = ${grantId} AND user_id = ${userId} AND revoked_at IS NULL
+    RETURNING id`;
+  if (revoked) return "revoked";
+  const [known] = await sql`
+    SELECT 1 FROM oauth_grants WHERE id = ${grantId} AND user_id = ${userId}`;
+  return known ? "already_revoked" : "unknown";
+}
