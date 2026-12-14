@@ -1,6 +1,6 @@
 # Bloc 2, étape 9 : aucun secret dans le code ni dans l'historique Git
-historique fouillé : 186 commits de toutes les branches et étiquettes,
-458 versions de fichiers, 47553 lignes ajoutées
+historique fouillé : 191 commits de toutes les branches et étiquettes,
+484 versions de fichiers, 48049 lignes ajoutées
 
 ### A. Le fichier de secrets est ignoré par Git
 $ git check-ignore -v .env
@@ -24,19 +24,19 @@ JWT_SECRET : 64 caractères (32 au moins, sinon l'API refuse de démarrer), hexa
 variable       longueur  versions de fichiers  messages de commit  fichiers suivis aujourd'hui
 JWT_SECRET     64        0                     0                   0
 DEMO_PASSWORD  21        0                     0                   0
-DB_PASSWORD    10        13                    0                   2
+DB_PASSWORD    32        0                     0                   0
 attendu : 0 partout
-DB_PASSWORD : TROUVÉ. Sur ce poste, c'est encore l'ancien mot de passe public miamzy_dev (section F) :
-              la rotation de DECISIONS.md D36 n'est pas encore faite. Rejouer cette preuve après la rotation.
-témoin 1, une valeur connue du dépôt (ci_only_not_a_secret) : 13 versions, 0 messages, 3 fichiers suivis
+témoin 1, une valeur connue du dépôt (ci_only_not_a_secret) : 16 versions, 0 messages, 3 fichiers suivis
           -> la même recherche trouve ce qui existe
-témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) : 6 versions de fichiers,
+témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) : 8 versions de fichiers,
           dans docker-compose.yml aujourd'hui : 0
           -> la recherche lit aussi les anciennes versions des fichiers, pas seulement l'état actuel
 
 ### E. Motifs de secret dans toutes les lignes ajoutées de l'historique
 
--> ancien mot de passe de développement de la base : public, retiré du code, à changer (rotation D36) (7)
+-> ancien mot de passe de développement de la base : public, retiré du code ; changé par la rotation de D36 (voir la dernière ligne) (9)
+   b133afb DECISIONS.md : - **Si `.env` n'a pas de ligne `DB_PASSWORD`** (fichier créé avant ce modèle), le serveur a été
+   b133afb DECISIONS.md : - Témoins : `ci_only_not_a_secret` est trouvé (13 versions) ; l'ancien défaut `${DB_PASSWORD:-mia
    c0eac1f DECISIONS.md : - Témoins : `ci_only_not_a_secret` est trouvé (9 versions) ; l'ancien défaut `${DB_PASSWORD:-miam
    14e4d30 DECISIONS.md : bun -e 'const s = new Bun.SQL("postgres://miamzy:miamzy_dev@localhost:5434/miamzy"); await s`select 
    a2656f7 DECISIONS.md : - **Aucune valeur par défaut pour un secret.** `docker-compose.yml` passe de `${DB_PASSWORD:-miamzy
@@ -58,7 +58,9 @@ témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) :
    89e77f0 preuves/bloc2/etape-3/captures.txt : jeton : eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMWEyNzE1Ny1kNDc3LTczNjItYWIwNi04ZGYzMWYyOTE
    6469fbc preuves/bloc2/etape-2/captures.txt : "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMWEyNzE1Ny1mZGFlLTc0MTctOWUwYi05NmN
 
--> donnée d'un test (compte jetable d'une base *_test) (5)
+-> donnée d'un test (compte jetable d'une base *_test) (7)
+   b133afb apps/api/test/secrets.test.ts : "DB_PASSWORD=mot-de-passe-du-serveur\r\nJWT_SECRET=cle-de-l-autre-poste-0123456789abcdef\r\n",
+   b133afb apps/api/test/secrets.test.ts : readDbPassword("JWT_SECRET=valeur-a-taire");
    db932f8 apps/api/test/brute-force.test.ts : const PASSWORD = "le bon mot de passe de Nina";
    ec1d1eb apps/api/test/auth.test.ts : password: "un mot de passe assez long",
    ec1d1eb apps/api/test/auth.test.ts : app.get("/v1/oubliee", (c) => c.json({ secret: "ne doit pas sortir" }));
@@ -75,7 +77,10 @@ témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) :
    ca2b8d1 preuves/bloc2/etape-1/captures.txt : $ curl -si -X POST http://localhost:3100/v1/users -H content-type: application/json -d {"email":"pre
    ca2b8d1 preuves/bloc2/etape-1/captures.txt : $ curl -si -X POST http://localhost:3100/v1/users -H content-type: application/json -d {"email":"adm
 
-lignes distinctes trouvées : 27
+-> valeur inventée pour le témoin de cette preuve, citée dans D36 : elle ne protège rien (1)
+   b133afb DECISIONS.md : - **Un repli écrit en dur échappait à la preuve** : toute ligne contenant `process.env` était é
+
+lignes distinctes trouvées : 32
 non expliquées : 0 (attendu : 0)
 masquées parce qu'elles contiennent un secret actuel de .env : 0 (attendu : 0)
 témoin des motifs, chacun seul contre sa ligne fabriquée :
@@ -91,7 +96,7 @@ témoin des motifs, chacun seul contre sa ligne fabriquée :
 témoin inverse, « DB_PASSWORD: process.env.DB_PASSWORD » (reconnue par le motif 1, sans repli) : 0 ligne gardée (attendu : 0)
 
 ### F. L'ancien mot de passe miamzy_dev
-versions de fichiers qui le contiennent : 13, messages de commit : 0
+versions de fichiers qui le contiennent : 16, messages de commit : 0
 commits qui l'ont écrit dans un fichier, et où :
    1ce5937 README.md
    3140ea3 .env.example
@@ -109,4 +114,4 @@ fichiers suivis qui le contiennent aujourd'hui :
    (DECISIONS.md l'explique, et cette preuve le cherche : aucun ne l'utilise comme valeur)
 attendu : trouvé. Il est public pour toujours, d'où le changement de valeur (D36) plutôt que la réécriture de l'historique.
 valeur par défaut dans docker-compose.yml aujourd'hui : 0
-DB_PASSWORD de .env sur ce poste est encore miamzy_dev : oui
+DB_PASSWORD de .env sur ce poste est encore miamzy_dev : non

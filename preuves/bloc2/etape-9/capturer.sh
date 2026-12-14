@@ -160,10 +160,11 @@ fi
 # explain <fichier> <ligne> : pourquoi ce résultat n'est pas un secret en service.
 explain() {
   case "$2" in
-    *"$OLD_DB_PASSWORD"*) echo "1|ancien mot de passe de développement de la base : public, retiré du code, à changer (rotation D36)"; return ;;
+    *"$OLD_DB_PASSWORD"*) echo "1|ancien mot de passe de développement de la base : public, retiré du code ; changé par la rotation de D36 (voir la dernière ligne)"; return ;;
     *ci_only_not_a_secret*) echo "2|base PostgreSQL jetable de la CI : valeur non secrète assumée (D35)"; return ;;
     *cle-de-test-uniquement*) echo "3|clé des tests, pour une base *_test : l'API réelle prend la sienne dans .env (D35)"; return ;;
     *eyJ*) echo "4|jeton JWT d'une capture : 15 minutes de vie, expiré (D35)"; return ;;
+    *secret-en-dur*|*fabrique-pour-le-temoin*) echo "7|valeur inventée pour le témoin de cette preuve, citée dans D36 : elle ne protège rien"; return ;;
   esac
   case "$1" in
     apps/api/test/*) echo "5|donnée d'un test (compte jetable d'une base *_test)" ;;
