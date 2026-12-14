@@ -943,3 +943,15 @@ Aucun nom de partenaire ni donnée personnelle dans le jeton : il est lisible sa
 - Une requête déjà en cours au moment de la révocation se termine normalement : le retrait vaut pour la requête **suivante**.
 - La révocation se fait par un script sur la machine : aucune trace de **qui** a révoqué (seulement quand).
 - `partner:issue` et `partner:revoke` écrivent dans la base désignée par `DATABASE_URL` sans garde-fou d'hôte (contrairement au seed, ils ne vident rien) : un administrateur qui pointe le `.env` vers la production émet un vrai accès, ce qui est voulu.
+
+**Preuve de l'étape 10** (`preuves/bloc2/etape-10/`, `API=http://localhost:3102 bash preuves/bloc2/etape-10/capturer.sh`, API lancée avec `RATE_LIMIT_CAPACITY=100000` après `bun run db:migrate` ; images `capture-1.png` à `capture-3.png` par `bash preuves/bloc2/images.sh`). Le script émet le jeton avec `bun run partner:issue` pour le premier restaurant de démo ; le jeton n'apparaît jamais (`<jeton>`), seul son contenu décodé est montré (`sub`, `role: partner`, `scope: orders:read`, `restaurantId`, 30 jours). Les trois appels demandés :
+- **lire les commandes de ce restaurant → 200** : parcours complet en 3 pages, 250 commandes, autant qu'en base pour ce restaurant (5 002 au total), 0 commande d'un autre restaurant (vérifié en base). Clés des commandes : `createdAt, currency, discountCents, id, items, status, totalCents`. Détecteur : les 10 identifiants de clients et de livreurs de ces commandes, lus en base, sont trouvés **0** fois dans les réponses ; témoin positif : les 250 identifiants de commandes y sont trouvés 250 fois ;
+- **créer, puis payer une commande → 403** `FORBIDDEN` (« réservée au rôle : client »), commandes et paiements en base inchangés, commande toujours `pending` ;
+- **lire les commandes d'un autre restaurant → 404** `RESTAURANT_NOT_FOUND`, même corps que pour un restaurant inexistant.
+
+En bonus : `bun run partner:revoke`, puis le même appel → 401 `TOKEN_REVOKED` ; un second partenaire du même restaurant, signé avec la même clé → toujours 200.
+
+**Limites de la preuve :**
+- Elle laisse des lignes dans la table `partners` de la base de développement : 5 lignes `… (preuve)` (deux essais du script, dont un interrompu par une commande `head` absente de macOS, puis la capture). Les jetons de ces essais n'ont été écrits que dans des fichiers temporaires effacés ; par précaution, les 3 lignes restées actives ont été révoquées après la capture avec `bun run partner:revoke` : les 5 sont révoquées. Un `bun run db:seed` les vide.
+- **Erreur corrigée pendant la capture :** le témoin ne trouvait que 189 identifiants de commandes sur 250. `grep -oFf` de macOS manque des correspondances sur une très longue ligne (une page JSON) ; le détecteur aurait pu être muet de la même façon. Il cherche maintenant chaque identifiant séparément (`grep -qF`), et le témoin trouve 250 sur 250.
+- La preuve montre la barrière du rôle (le message cite le rôle `client`) ; celle de la portée, seule, est prouvée par les tests et les sabotages de D38, pas par une capture.
