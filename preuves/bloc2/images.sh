@@ -47,3 +47,6 @@ section etape-6/captures.txt "C. " | render 6 2
 # Étape 7 : « les quatre requêtes et leurs réponses ».
 section etape-7/captures.txt "A. " "B. " | render 7 1
 section etape-7/captures.txt "C. " "C2. " "D. " | render 7 2
+# Étape 8 : « les deux recherches et leurs réponses ; la ligne de code qui construit la requête ».
+{ sed -n '2,3p' etape-8/captures.txt; echo; section etape-8/captures.txt "A. " "B. "; } | render 8 1
+section etape-8/captures.txt "C. " "D. " "E. " "F. " | render 8 2
