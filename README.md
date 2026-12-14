@@ -64,6 +64,10 @@ bun run oauth:register "Mon appli" http://localhost:4000/retour   # affiche clie
 4. Ce jeton ne lit que les commandes de ce client : `GET /v1/users/{id}/orders`. Tout le reste : 403.
 5. Le client liste ses accords (`GET /v1/users/{id}/grants`) et en retire un (`DELETE /v1/users/{id}/grants/{grantId}`) : le jeton est refusé (401 `TOKEN_REVOKED`) dès la requête suivante.
 
+- **Un accord par application** : autoriser deux fois la même application réutilise l'accord actif ; un seul retrait coupe tous ses jetons.
+- L'échange accepte aussi `Authorization: Basic base64(client_id:client_secret)` (valeurs encodées pour une URL avant le base64), à la place des deux champs du formulaire, jamais les deux.
+- `bun run oauth:revoke <client_id>` désactive une application : sa page, son échange de code et tous ses jetons sont refusés dès la requête suivante.
+
 ## Routes
 
 | Route | Ouverte à |
