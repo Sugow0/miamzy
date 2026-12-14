@@ -739,11 +739,12 @@ describe("retirer son accord (D42)", () => {
   const grantOf = (token: string) => decode(token).payload.sub as string;
 
   test("la liste : ses accords actifs (application, portée, date), ni ceux d'un autre, ni ceux qu'il a retirés", async () => {
+    // Retiré d'abord : l'autorisation suivante ouvre alors un accord neuf.
+    const gone = await grantWithCode(sql, w.userId, stats.clientId);
+    await sql`UPDATE oauth_grants SET revoked_at = now() WHERE id = ${gone.grantId}`;
     const first = await delegateToken();
     await otherToken();
     const bobs = await grantWithCode(sql, bob.id, stats.clientId);
-    const gone = await grantWithCode(sql, w.userId, stats.clientId);
-    await sql`UPDATE oauth_grants SET revoked_at = now() WHERE id = ${gone.grantId}`;
 
     const res = await call(`/v1/users/${w.userId}/grants`);
     expect(res.status).toBe(200);
@@ -765,6 +766,32 @@ describe("retirer son accord (D42)", () => {
     expect(res.body.data[1].id).toBe(grantOf(first));
     expect(res.text).not.toContain(bobs.grantId);
     expect(res.text).not.toContain(gone.grantId);
+  });
+
+  test("autoriser deux fois la même application : un seul accord listé, et le retirer coupe les deux jetons", async () => {
+    const before = await delegateToken();
+    const after = await delegateToken();
+    expect(grantOf(after)).toBe(grantOf(before));
+    expect(await count("oauth_grants")).toBe(1);
+    expect(await count("oauth_codes")).toBe(2);
+
+    const list = await call(`/v1/users/${w.userId}/grants`);
+    expect(list.body.data).toHaveLength(1);
+    expect(list.body.data[0].id).toBe(grantOf(before));
+
+    const res = await call(`/v1/users/${w.userId}/grants/${grantOf(before)}`, {
+      method: "DELETE",
+    });
+    expect(res.status).toBe(204);
+    for (const token of [before, after]) {
+      const refused = await readOrders(token);
+      expect(refused.status).toBe(401);
+      expect(refused.body.error.code).toBe("TOKEN_REVOKED");
+    }
+    // Une fois retiré, l'autorisation suivante ouvre un accord neuf.
+    const again = await delegateToken();
+    expect(grantOf(again)).not.toBe(grantOf(before));
+    expect((await readOrders(again)).status).toBe(200);
   });
 
   test("les accords d'un autre : 404, comme un compte inexistant", async () => {

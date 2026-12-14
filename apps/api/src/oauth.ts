@@ -115,8 +115,10 @@ export async function authenticateClient(
 }
 
 /**
- * Le client a dit oui : un accord, et un code à usage unique de 60 secondes qui
- * le désigne. Les deux lignes, ou aucune. Le code n'est renvoyé qu'ici.
+ * Le client a dit oui : un code à usage unique de 60 secondes, sur l'accord ACTIF
+ * qu'il a déjà donné à cette application s'il existe (revue de la PR #27, D42),
+ * sinon sur un accord neuf. Une ligne par application dans la liste du client, et
+ * un seul retrait coupe tous les jetons de l'application. Tout ou rien.
  */
 export async function grantWithCode(
   sql: SQL,
@@ -125,10 +127,22 @@ export async function grantWithCode(
 ): Promise<{ grantId: string; code: string }> {
   const code = randomToken();
   const grantId = await sql.begin(async (tx) => {
-    const [grant] = await tx`
-      INSERT INTO oauth_grants (user_id, client_id, scope)
-      VALUES (${userId}, ${clientId}, ${OAUTH_SCOPE})
-      RETURNING id`;
+    // Verrou sur la ligne du compte : deux « Autoriser » simultanés du même client
+    // passent l'un après l'autre, et le second trouve l'accord créé par le premier.
+    // (Un index unique partiel serait plus sûr, mais Prisma ne le modélise pas
+    // sans fonction en préversion : `db:drift` le signalerait.)
+    await tx`SELECT 1 FROM users WHERE id = ${userId} FOR UPDATE`;
+    const [active] = await tx`
+      SELECT id FROM oauth_grants
+      WHERE user_id = ${userId} AND client_id = ${clientId}
+        AND scope = ${OAUTH_SCOPE} AND revoked_at IS NULL
+      ORDER BY id LIMIT 1`;
+    const [grant] = active
+      ? [active]
+      : await tx`
+          INSERT INTO oauth_grants (user_id, client_id, scope)
+          VALUES (${userId}, ${clientId}, ${OAUTH_SCOPE})
+          RETURNING id`;
     await tx`
       INSERT INTO oauth_codes (code_hash, grant_id, expires_at)
       VALUES (${codeHash(code)}, ${grant.id}, now() + make_interval(secs => ${CODE_TTL_SECONDS}))`;
