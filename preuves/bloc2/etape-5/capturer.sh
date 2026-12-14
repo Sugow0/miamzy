@@ -22,6 +22,9 @@ ORDER=$($PSQL -c "SELECT o.id FROM orders o
   JOIN users courier ON courier.id = o.courier_id JOIN users owner ON owner.id = o.user_id
   WHERE courier.email = 'livreur@miamzy.test' AND owner.email = 'client1@miamzy.test' AND o.status = 'paid'
   ORDER BY o.id DESC LIMIT 1")
+# Sans commande payée à livrer (preuve déjà rejouée sans reseed), on s'arrête : la
+# suite enverrait ses requêtes sur /v1/orders/ et « réussirait » sans rien prouver.
+[ -n "$ORDER" ] || { echo "aucune commande payée de client1 livrée par le livreur : relancer bun run db:seed" >&2; exit 1; }
 echo; echo "### D. Passer une commande à « livrée » : le livreur oui, le client non"
 echo "commande $ORDER : $($PSQL -c "SELECT 'client ' || owner.email || ', livreur ' || courier.email || ', statut ' || o.status FROM orders o JOIN users owner ON owner.id = o.user_id JOIN users courier ON courier.id = o.courier_id WHERE o.id = '$ORDER'")"
 show "D1. le client (propriétaire de la commande) tente PATCH status=delivered : 403" -X PATCH "$API/v1/orders/$ORDER" -H "$J" -H "Authorization: Bearer $T1" -d '{"status":"delivered"}' | hide

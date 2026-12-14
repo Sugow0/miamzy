@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { checkRoles } from "../src/contract";
 import {
   client,
   createOrder,
@@ -143,6 +144,33 @@ describe("marquer une commande livrée (bloc 2, étape 5)", () => {
     expect(await statusOf()).toBe("pending");
 
     await sql`UPDATE orders SET status = 'delivered' WHERE id = ${orderId}`;
-    expect((await deliver(courier.token)).status).toBe(409);
+    const delivered = await deliver(courier.token);
+    expect(delivered.status).toBe(409);
+    expect(delivered.body.error.code).toBe("INVALID_STATUS_TRANSITION");
+    expect(delivered.body.error.message).toContain("statut actuel : delivered");
+    expect(await statusOf()).toBe("delivered");
+  });
+
+  test("un statut qui n'existe pas : 422 avant le handler, statut inchangé", async () => {
+    const res = await deliver(courier.token, orderId, "cancelled");
+    expect(res.status).toBe(422);
+    expect(res.body.error.details[0].field).toBe("status");
+    expect(await statusOf()).toBe("paid");
+  });
+
+  test("l'admin ne livre pas : 403, statut inchangé", async () => {
+    const admin = await makeUser("admin");
+    const res = await deliver(admin.token);
+    expect(res.status).toBe(403);
+    expect(await statusOf()).toBe("paid");
+  });
+});
+
+describe("x-roles mal écrit dans le contrat (revue de la PR #18)", () => {
+  test("une faute de frappe ou une valeur seule : refus au démarrage", () => {
+    expect(checkRoles("op", ["client", "admin"])).toEqual(["client", "admin"]);
+    expect(checkRoles("op", undefined)).toEqual([]);
+    expect(() => checkRoles("op", ["client", "admn"])).toThrow("x-roles");
+    expect(() => checkRoles("op", "admin")).toThrow("x-roles");
   });
 });

@@ -6,10 +6,29 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import { parse } from "yaml";
+import { ROLES } from "./auth";
 import { ApiError, type ErrorDetail } from "./errors";
 import { issueFor } from "./messages";
 
 type JsonSchema = Record<string, unknown>;
+
+/**
+ * `x-roles` doit être une liste de rôles connus. Une faute de frappe (`admn`) ou
+ * une valeur seule au lieu d'une liste changerait en silence qui a accès à la
+ * route : l'API refuse de démarrer, comme pour une liste absente (D25).
+ */
+export function checkRoles(operationId: string, value: unknown): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    !value.every((r) => (ROLES as readonly unknown[]).includes(r))
+  ) {
+    throw new Error(
+      `${operationId} : x-roles doit être une liste parmi ${ROLES.join(", ")} (reçu : ${JSON.stringify(value)}).`,
+    );
+  }
+  return value;
+}
 type Ref = { $ref: string };
 type Parameter = {
   name: string;
@@ -111,7 +130,7 @@ for (const methods of Object.values(spec.paths)) {
       // publique que si elle déclare explicitement `security: []`.
       isPublic: Array.isArray(op.security) && op.security.length === 0,
       // Rôles autorisés (2.1.0). Absent = aucun : voir operation() dans http.ts.
-      roles: op["x-roles"] ?? [],
+      roles: checkRoles(op.operationId, op["x-roles"]),
       paramSpecs,
       aliases,
       paramValidator: paramsAjv.compile({

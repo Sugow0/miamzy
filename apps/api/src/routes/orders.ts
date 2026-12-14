@@ -326,17 +326,23 @@ export function ordersRoutes(sql: SQL) {
         c,
         "updateOrderStatus",
       );
-      // Une seule requête fait les trois contrôles : la commande existe, il la
-      // livre, et elle est payée. Aucun « lire puis écrire » entre deux requêtes.
-      const [updated] = await sql`
-        UPDATE orders SET status = ${body.status}
-        WHERE id = ${id} AND courier_id = ${auth.userId} AND status = 'paid'
-        RETURNING id`;
-      if (!updated) {
-        const [mine] = await sql`
-          SELECT status FROM orders WHERE id = ${id} AND courier_id = ${auth.userId}`;
+      // Une seule instruction SQL fait les trois contrôles (la commande existe,
+      // il la livre, elle est payée) et lit le statut qui explique un refus.
+      // Les deux parties voient le même instantané : le 409 ne peut pas citer
+      // un statut lu après coup, modifié entre deux requêtes.
+      const [result] = await sql`
+        WITH mine AS (
+          SELECT status FROM orders WHERE id = ${id} AND courier_id = ${auth.userId}
+        ), updated AS (
+          UPDATE orders SET status = ${body.status}
+          WHERE id = ${id} AND courier_id = ${auth.userId} AND status = 'paid'
+          RETURNING id
+        )
+        SELECT (SELECT status FROM mine) AS status,
+               (SELECT count(*) FROM updated)::int AS updated`;
+      if (result.updated === 0) {
         // Pas une de ses livraisons : introuvable, comme à l'étape 4 (D24).
-        if (!mine) {
+        if (result.status === null) {
           throw notFound(
             "ORDER_NOT_FOUND",
             "Aucune commande ne porte cet identifiant.",
@@ -345,10 +351,10 @@ export function ordersRoutes(sql: SQL) {
         throw new ApiError(
           409,
           "INVALID_STATUS_TRANSITION",
-          `Seule une commande payée peut être marquée livrée (statut actuel : ${mine.status}).`,
+          `Seule une commande payée peut être marquée livrée (statut actuel : ${result.status}).`,
         );
       }
-      return c.json((await fetchOrder(sql, id)) as Order, 200);
+      return c.json((await fetchOrder(sql, id, auth)) as Order, 200);
     }),
   );
 
