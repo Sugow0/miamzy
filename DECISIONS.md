@@ -883,3 +883,46 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 - Recherche sur le nom seulement : `piz` trouve « Pizza Napoli », pas « Trattoria Roma », qui sert pourtant des pizzas. Le seed n'a qu'une pizzeria par son nom.
 - Sensible aux accents : `creperie` ne trouve pas « La Crêperie Bretonne ».
 - Le tri par nom dépend de la collation de la base (majuscules et minuscules mêlées).
+
+## D34 – Du SQL brut dans le projet ? (bloc 2, étape 8)
+**Question de l'énoncé : si vous utilisez un ORM, y a-t-il du SQL brut quelque part dans votre projet ?**
+
+**Réponse : oui, partout, et c'est voulu.** Prisma ne sert qu'au schéma et aux migrations (D3) : le client Prisma n'est pas installé, **toutes** les requêtes de l'API sont du SQL écrit à la main. La question devient donc : ce SQL est-il construit en collant du texte ? Inventaire fait par recherche (`grep` de `sql\``, `unsafe`, `SELECT|INSERT|UPDATE|DELETE`, `psql`) sur tout le dépôt :
+
+| Où | Forme | Entrée client dedans ? | Verdict |
+|---|---|---|---|
+| `apps/api/src/routes/*.ts` (commandes, paiements, profil, inscription, connexion, admin, recherche) | gabarits étiquetés `sql\`...\`` ; listes par `sql(valeurs)` ; morceaux conditionnels par `sql\`AND ...\`` imbriqués | oui, toujours en **paramètre** | sûr |
+| `apps/api/db/seed.ts` | `sql.unsafe(script)` : exécute `db/seed.sql`, un fichier du dépôt ; le reste en gabarits étiquetés | non (fichier commité, lancé à la main, refusé hors `localhost`) | sûr, seule exception tolérée par le garde-fou |
+| `apps/api/db/seed.sql`, `apps/api/prisma/migrations/*/migration.sql` | SQL statique (Prisma et `CHECK` écrits à la main) | non | sûr |
+| `apps/api/test/setup.ts` | `admin.unsafe(\`CREATE DATABASE "${dbName}"\`)` | non : le nom vient de `TEST_DATABASE_URL`, refusé s'il ne finit pas par `_test` ou si l'hôte n'est pas local | toléré, hors `src` ; non modifié (les refus de `setup.ts` ne se touchent pas) |
+| `apps/api/test/*.ts` | gabarits étiquetés | données de test | sûr |
+| `preuves/**/*.sh` (TP 1 étapes 0, 3 à 8 ; bloc 2 étapes 1, 4, 5) | `psql -c "... WHERE id = '$ORDER'"` : **texte collé** par le shell | non : identifiants lus dans la base ou générés par le script lui-même | collage réel, mais hors API, sans entrée extérieure (limite ci-dessous) |
+
+`CREATE DATABASE` ne peut pas recevoir le nom de la base en paramètre (PostgreSQL n'accepte des paramètres que pour des **valeurs**, pas pour des identifiants) : c'est pour cela que `setup.ts` passe par `unsafe`, avec un nom contrôlé avant.
+
+**Garde-fou automatique** (`test/no-raw-sql.test.ts`) : le test lit tous les fichiers `.ts` de `apps/api/src`, `apps/api/db` et `apps/api/scripts` avec l'analyseur de TypeScript (déjà installé pour `tsc` : aucune dépendance ajoutée) et échoue sur trois formes :
+1. un appel `.unsafe(...)`, sauf l'exception listée (`db/seed.ts`, **exactement une fois** : une seconde occurrence échoue, et si elle disparaît, le test demande de retirer l'exception) ;
+2. un gabarit **non étiqueté** (`` `SELECT ... ${x}` ``) qui contient un mot-clé SQL et une valeur insérée ;
+3. une concaténation `+` dont un morceau est un texte contenant `SELECT`, `INSERT`, `UPDATE` ou `DELETE`.
+Un gabarit étiqueté `sql\`...\`` est accepté : chaque `${...}` y devient un paramètre.
+
+**Parce que :** l'analyseur lit la structure du code, pas des lignes de texte : il sait qu'un gabarit est étiqueté même s'il en contient d'autres (`sql\`... ${admin ? sql\`\` : sql\`AND id = ${moi}\`}\``), ce qu'une expression régulière ligne par ligne confond. Un test qui tourne à chaque `bun run test` et en CI vaut mieux qu'une relecture : on n'oublie pas de le lancer.
+
+**Écarté :**
+- Une règle de lint (Biome n'a pas de règle « SQL collé » ; en écrire une demanderait un plugin) ;
+- Une expression régulière sur le texte des fichiers : fausses alertes sur les gabarits imbriqués de `users.ts` et `orders.ts` ;
+- Scanner aussi `test/` : `setup.ts` y a son `unsafe` légitime et les tests fabriquent volontairement du code dangereux (le témoin ci-dessous).
+
+**Vérifié :**
+- **Témoin positif** (premier test du fichier) : sur un extrait de code contenant `sql.unsafe("SELECT ... '" + q + "'")`, `` `SELECT ... '${q}'` `` et `"DELETE ... " + id`, le détecteur trouve les 4 problèmes attendus, à la bonne ligne ; sur des gabarits étiquetés (dont un imbriqué) et un message d'erreur `` `Statut actuel : ${status}` ``, il ne trouve rien ;
+- sur le projet : 0 problème, et `db/seed.ts` compté exactement une fois.
+
+**Sabotages** (sur une copie de sauvegarde de `src/routes/restaurants.ts`, restaurée ensuite) :
+- ajouter dans la route une ligne jamais exécutée, `const debug = sql.unsafe("SELECT id FROM restaurants WHERE name = '" + q + "'")` : **exactement 1 test rouge**, « le code de l'API ne construit aucune requête SQL avec du texte », qui cite la ligne 38 deux fois (`.unsafe()` et concaténation). Les tests de comportement restent verts : la ligne n'est jamais exécutée. C'est le cas que seul ce garde-fou attrape ;
+- faire de la vraie requête un `sql.unsafe` concaténé : ce test et deux tests de recherche tombent (voir D33).
+
+**Limites assumées (c'est une heuristique) :**
+- Il ne suit pas les données : un texte SQL assemblé par `[...].join(" ")`, `String.concat`, `replace` ou dans une fonction d'un autre fichier, puis passé à un pilote autre que `Bun.sql`, n'est pas vu. Il ne voit que `.unsafe` et les deux formes de collage directes.
+- Les mots-clés cherchés sont `SELECT`, `INSERT`, `UPDATE`, `DELETE` : un `DROP` ou un `WHERE` collés seuls passent. Un gabarit étiqueté par autre chose que `sql` (n'importe quelle fonction) est accepté.
+- Un message d'erreur non étiqueté qui contiendrait par exemple « update » et une valeur serait signalé à tort : on le reformulerait.
+- Les scripts de preuve collent des valeurs dans `psql -c` (tableau ci-dessus). Ces valeurs sont des UUID lus dans la base ou des constantes du script, et ces scripts ne tournent qu'en local ; ils ne sont pas couverts par le garde-fou (Bash, pas TypeScript). Les réécrire avec `psql -v` (variables `:'id'`) serait plus propre ; non fait, ces preuves sont figées.
