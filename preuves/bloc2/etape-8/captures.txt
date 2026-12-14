@@ -1,0 +1,58 @@
+# Bloc 2, étape 8 : recherche de restaurants sans injection
+restaurants en base (témoin, lu par psql) : 20
+appelant : client1@miamzy.test (jeton masqué)
+
+### A. ?q=piz : les pizzerias
+$ curl -si -G http://localhost:3101/v1/restaurants --data-urlencode q=piz -H Authorization: Bearer <jeton>
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:32:19 GMT
+Content-Length: 78
+
+{
+  "data": [
+    {
+      "id": "01a271df-6860-7e73-afeb-407cbfbd29f5",
+      "name": "Pizza Napoli"
+    }
+  ]
+}
+
+### B. ?q=' OR '1'='1 : 0 résultat, pas toute la table
+$ curl -si -G http://localhost:3101/v1/restaurants --data-urlencode q=' OR '1'='1 -H Authorization: Bearer <jeton>
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Mon, 14 Dec 2026 10:32:19 GMT
+Content-Length: 11
+
+{
+  "data": []
+}
+URL réellement envoyée : http://localhost:3101/v1/restaurants?q=%27+OR+%271%27%3d%271
+
+### C. Les jokers de LIKE sont des caractères ordinaires
+q=%%                               -> 0 résultat(s) []
+q=__                               -> 0 résultat(s) []
+q=' OR '1'='1' --                  -> 0 résultat(s) []
+q=x'; DROP TABLE restaurants; --   -> 0 résultat(s) []
+q=PIZ                              -> 1 résultat(s) ["Pizza Napoli"]
+q=% (trop court)                   -> 400 (INVALID_PARAMETER)
+restaurants en base après ces recherches : 20
+
+### D. Ce que PostgreSQL a reçu pour la dernière recherche arrivée à la base (pg_stat_activity)
+ SELECT id, name FROM restaurants WHERE name ILIKE $1 ORDER BY name, id LIMIT 20
+
+### E. La ligne de code qui construit la requête (apps/api/src/routes/restaurants.ts)
+38-      const rows: RestaurantRow[] = await sql`
+39-        SELECT id, name FROM restaurants
+40:        WHERE name ILIKE ${containsPattern(q)}
+41-        ORDER BY name, id
+42-        LIMIT 20`;
+échappement de % _ et \ :
+25:  return `%${q.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+appels à .unsafe( dans apps/api/src : 0
+
+### F. Le garde-fou : aucune requête construite en collant du texte
+ 2 pass
+ 0 fail
+Ran 2 tests across 1 file.

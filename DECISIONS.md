@@ -910,7 +910,7 @@ Un gabarit étiqueté `sql\`...\`` est accepté : chaque `${...}` y devient un p
 
 **Écarté :**
 - Une règle de lint (Biome n'a pas de règle « SQL collé » ; en écrire une demanderait un plugin) ;
-- Une expression régulière sur le texte des fichiers : fausses alertes sur les gabarits imbriqués de `users.ts` et `orders.ts` ;
+- Une expression régulière sur le texte des fichiers : elle découpe mal les gabarits imbriqués de `users.ts` et `orders.ts` (une apostrophe inverse ouvre-t-elle ou ferme-t-elle un gabarit ?), donc fausses alertes ou oublis selon l'écriture ;
 - Scanner aussi `test/` : `setup.ts` y a son `unsafe` légitime et les tests fabriquent volontairement du code dangereux (le témoin ci-dessous).
 
 **Vérifié :**
@@ -926,3 +926,5 @@ Un gabarit étiqueté `sql\`...\`` est accepté : chaque `${...}` y devient un p
 - Les mots-clés cherchés sont `SELECT`, `INSERT`, `UPDATE`, `DELETE` : un `DROP` ou un `WHERE` collés seuls passent. Un gabarit étiqueté par autre chose que `sql` (n'importe quelle fonction) est accepté.
 - Un message d'erreur non étiqueté qui contiendrait par exemple « update » et une valeur serait signalé à tort : on le reformulerait.
 - Les scripts de preuve collent des valeurs dans `psql -c` (tableau ci-dessus). Ces valeurs sont des UUID lus dans la base ou des constantes du script, et ces scripts ne tournent qu'en local ; ils ne sont pas couverts par le garde-fou (Bash, pas TypeScript). Les réécrire avec `psql -v` (variables `:'id'`) serait plus propre ; non fait, ces preuves sont figées.
+
+**Preuve de l'étape 8** (`preuves/bloc2/etape-8/`, API sur la base de développement seedée, en lecture seule ; `API=http://localhost:3101 bash preuves/bloc2/etape-8/capturer.sh`) : avec le jeton de `client1`, `?q=piz` → 200 et « Pizza Napoli », la seule pizzeria du seed par son nom ; `?q=' OR '1'='1` (envoyé encodé, `q=%27+OR+%271%27%3d%271`) → 200 et `{"data": []}`, alors que la table compte 20 restaurants (témoin lu par `psql`) ; `%%`, `__`, `' OR '1'='1' --` et `x'; DROP TABLE restaurants; --` → 0 résultat, `PIZ` → 1, `%` seul → 400 ; 20 restaurants en base après ces recherches. **Ce que PostgreSQL a reçu** (lu dans `pg_stat_activity`, la dernière requête de l'API) : `SELECT id, name FROM restaurants WHERE name ILIKE $1 ORDER BY name, id LIMIT 20` : la valeur cherchée n'est pas dans le texte de la requête, seulement `$1`. Les lignes de code (requête et échappement) sont extraites du fichier par le script, pas recopiées ; 0 `.unsafe(` dans `apps/api/src` ; le garde-fou de D34 tourne : 2 tests verts. Images : `capture-1.png` (les deux recherches et leurs réponses), `capture-2.png` (jokers, requête reçue par PostgreSQL, lignes de code, garde-fou). **Limite :** `?q=%` d'un seul caractère est refusé par la longueur minimale avant d'arriver à la base ; c'est `?q=%%` qui montre que l'échappement fonctionne.

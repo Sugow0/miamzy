@@ -44,3 +44,6 @@ section etape-5/captures.txt "D. " "D1. " "D2. " | render 5 2
 # Étape 6 : « la série de 6 appels, avec les réponses », puis le journal sans mot de passe.
 { sed -n '3,4p' etape-6/captures.txt; echo; section etape-6/captures.txt "A. " "B. "; } | render 6 1
 section etape-6/captures.txt "C. " | render 6 2
+# Étape 8 : « les deux recherches et leurs réponses ; la ligne de code qui construit la requête ».
+{ sed -n '2,3p' etape-8/captures.txt; echo; section etape-8/captures.txt "A. " "B. "; } | render 8 1
+section etape-8/captures.txt "C. " "D. " "E. " "F. " | render 8 2
