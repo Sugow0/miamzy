@@ -833,6 +833,103 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 **Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.
 
+## D30 – Les champs que le client peut envoyer, route par route (bloc 2, étape 7)
+**Question de l'énoncé : pour chaque route d'écriture, quels champs le client peut-il envoyer ?**
+
+**Choix :** une **liste blanche par route**, écrite dans le contrat : chaque corps de requête est en `additionalProperties: false`. Tout champ hors liste est refusé en **422** `VALIDATION_FAILED`, avec le nom du champ et « champ inconnu », et rien n'est créé ni modifié (choix du groupe : refuser plutôt qu'ignorer en silence).
+
+| Route d'écriture | Champs acceptés | Exemples refusés en 422 |
+|---|---|---|
+| `POST /v1/users` (inscription) | `email`, `password`, `firstName`, `phone` | `role`, `id`, `createdAt` |
+| `PATCH /v1/users/{id}` (nouvelle, 2.3.0) | `firstName`, `phone` (au moins un) | `role`, `email`, `password`, `id`, `createdAt` |
+| `POST /v1/tokens` (connexion) | `email`, `password` | `role`, `expiresIn` |
+| `POST /v1/orders` | `restaurantId`, `items[].dishId`, `items[].quantity`, `promoCode` (optionnel) | `userId`, `price`, `totalCents`, `discountCents`, `status`, `items[].unitPriceCents` |
+| `PATCH /v1/orders/{id}` (livreur) | `status` | `courierId`, `totalCents` |
+| `POST /v1/orders/{id}/payments` | `method` (+ en-tête `Idempotency-Key`) | `amountCents`, `currency`, `status` |
+
+**Modifier son profil :** la route manquait ; l'énoncé la teste avec `"role": "admin"`. `PATCH /v1/users/{id}`, même chemin que la lecture : son propre profil seulement, **admin compris** (un autre id → 404, comme D24). Seuls le prénom et le téléphone : changer d'e-mail ou de mot de passe demande une vérification (lien envoyé, ancien mot de passe), hors du périmètre de l'étape. Une seule instruction SQL, `UPDATE … WHERE id = $id AND id = $moi` : la ligne modifiée est toujours celle du jeton.
+
+**Parce que :**
+- **Deux barrières indépendantes.** Le contrat refuse le champ avant le handler, et le handler ne lit que les champs qu'il attend : pas de `{ ...body }` envoyé à la base (c'est la faille du cas 6, `insert({ ...req.body })`). Un oubli dans l'une ne suffit pas à ouvrir la faille (voir le sabotage A).
+- **Refuser plutôt qu'ignorer :** le client apprend que son champ n'existe pas. Un champ ignoré en silence cache aussi une faute de frappe (`promocode` au lieu de `promoCode` : commande passée sans la remise, sans erreur).
+- Le contrat le disait déjà pour toutes les routes du TP 1 (astuce de l'énoncé) : l'étape ajoute la route manquante et vérifie chaque liste.
+
+**Écarté :**
+- **Ignorer les champs inconnus** (`removeAdditional` d'Ajv) : la commande serait créée au prix du serveur (201), ce qui colle mot pour mot à « le prix envoyé est ignoré », mais les fautes de frappe passeraient sans erreur.
+- **Une liste noire** (`role`, `price`…) : le prochain champ sensible ajouté en base serait ouvert tant qu'on n'y pense pas.
+- **`PATCH /v1/users/me`** : rien à viser chez un autre, mais un chemin différent de la lecture ; le filtre sur le jeton donne la même garantie.
+
+**Vérifié** (`test/fields.test.ts`) : prénom et téléphone modifiés → 200 et la base suit ; un seul champ (prénom, puis téléphone) → lui seul change ; `{"firstName": "Pirate", "role": "admin"}` → 422 sur `role`, rôle **et** prénom inchangés en base ; `email`, `password`, `id`, `createdAt` → 422, ligne inchangée ; `{}` → 422 « au moins 1 champ requis » ; le profil d'un autre, par un client puis par un admin → 404, profil inchangé ; un livreur modifie le sien → 200.
+**Sabotages** (copies de sauvegarde, restaurées) : A, retirer `additionalProperties: false` de `UpdateUserRequest` → exactement les 5 tests « 422 » tombent ; le rôle reste pourtant `client` en base (seconde barrière : le handler ne lit pas `role`). B, retirer `AND id = $moi` de la requête → exactement le test « le profil d'un autre » tombe.
+
+**Limites :** un nouveau champ ajouté au schéma d'une requête est accepté dès qu'il est dans le contrat : la relecture du contrat en PR est le contrôle. Le téléphone n'est pas vérifié (pas de SMS de confirmation), et il ne se relit pas : la réponse est le profil public (`User`), qui ne contient jamais le téléphone (D24 et étape 5 du bloc 1 : e-mail, téléphone et mot de passe ne sortent par aucune route). Une application qui veut afficher le numéro enregistré le garde de son côté.
+
+**Revue de code de la PR #22 (corrections avant fusion, remarques mineures seulement) :** la 2.3.0 se disait « additif » alors que la limite de 50 lignes est une restriction : l'historique le dit maintenant (« additif, sauf une restriction assumée », D31). Le message de `minProperties` ne valait que pour une modification : il devient générique (« au moins 1 champ requis »). Le test « un seul champ » ne vérifiait pas que ce champ changeait : il le vérifie, dans les deux sens. Le téléphone non relu est documenté ci-dessus.
+
+## D31 – Les valeurs permises, champ par champ (bloc 2, étape 7)
+**Question de l'énoncé : pour chaque champ, quelles valeurs sont permises ?**
+
+**Choix :** chaque champ porte ses bornes **dans le contrat** (type exact, format, motif, minimum, maximum, liste de valeurs). Ajv les vérifie avant le handler, sans conversion de type sur les corps (`"2"` n'est pas `2`). Hors bornes : **422** `VALIDATION_FAILED`, avec le champ et ce qu'il faut corriger, en français.
+
+| Champ | Valeurs permises | Exemple refusé |
+|---|---|---|
+| `items[].quantity` | entier de 1 à 99 | `-1`, `0`, `100`, `1.5`, `"2"` |
+| `items` | 1 à **50** lignes (nouveau, 2.3.0), un plat différent par ligne (doublon → 422 `DUPLICATE_DISH`) | `[]`, 51 lignes |
+| `items[].dishId`, `restaurantId` | UUID ; le plat doit exister (422 `DISH_NOT_FOUND`) et appartenir au restaurant (422 `DISH_NOT_IN_RESTAURANT`) | `"1 OR 1=1"` |
+| `promoCode` | `^[A-Z0-9]{3,20}$` | `bienvenue10` |
+| `status` (livreur) | `delivered` seulement ; le passage doit partir de `paid` (sinon 409) | `teleported`, `cancelled` |
+| `method` (paiement) | `card` | `cash`, `CARD` |
+| `firstName` | 1 à 50 caractères, au moins un visible, aucun caractère de contrôle | `""`, `"   "`, 51 caractères, un NUL |
+| `phone` | E.164 : `^\+[1-9][0-9]{6,14}$` | `0611223344` |
+| `email` (inscription, connexion) | format e-mail, 254 caractères au plus, mis en minuscules | `pas-un-email` |
+| `password` | 12 à 128 caractères | 11 caractères |
+
+**La limite de 50 lignes** (choix du groupe) : sans elle, une commande de 100 000 lignes passait le contrat, puis une requête SQL `IN (...)` géante et autant d'insertions. 50 plats différents, chacun jusqu'à 99 exemplaires, couvrent toute commande de repas. C'est la seule **restriction** de la 2.3.0 : une requête jusque-là acceptée est refusée. Assumée, car aucune application n'envoie une telle commande, et le contrat le dit dans son historique.
+
+**Parce que :**
+- Une seule source pour les bornes : le contrat les documente pour le front et les impose au serveur. Pas de `if (quantity < 0)` dispersés, à oublier sur la prochaine route.
+- Les vérifications qui demandent la base (le plat existe, il est de ce restaurant, la transition de statut) restent dans le handler, avec un code d'erreur dédié.
+
+**Écarté :** convertir les types (`coerceTypes`) sur les corps : `"2"` deviendrait `2` et `"abc"` une erreur ailleurs ; un client doit envoyer le bon type (la conversion reste réservée à la query string, toujours du texte).
+
+**Vérifié** (`test/fields.test.ts`) : quantités `-1`, `0`, `100`, `1.5`, `"2"` → 422 sur `items.0.quantity`, aucune commande en base ; 50 lignes → 201 (total 50 × 1 €) ; 51 lignes → 422 « au plus 50 éléments autorisés », aucune commande ; statut `teleported` → 422 « valeur autorisée : delivered », statut resté `paid` ; `cash`, `CARD` → 422 ; code promo en minuscules, restaurant non UUID, liste vide → 422 ; prénom vide, en espaces, trop long, avec NUL, téléphone hors E.164 → 422, profil inchangé.
+**Sabotage** (copie de sauvegarde, restaurée) : retirer `maxItems: 50` du contrat → exactement le test « 50 lignes : acceptée ; 51 lignes : 422 » tombe.
+
+**Limites :** les bornes ne disent rien du sens (un prénom « aaaa » est valide). Un nombre très grand (`1e308`) est refusé par `maximum`, mais un corps JSON de plusieurs mégaoctets est lu avant d'être refusé : aucune limite de taille de corps dans notre code, seulement celle de `Bun.serve` par défaut (`maxRequestBodySize`, 128 Mo d'après la documentation de Bun, non mesuré ici). À resserrer si l'API est exposée.
+
+## D32 – Ce que le serveur calcule et ne reçoit jamais (bloc 2, étape 7)
+**Question de l'énoncé : qu'est-ce qui doit être calculé par le serveur et jamais reçu du client ?**
+
+**Réponse :** tout ce qui touche à **l'identité**, à **l'argent** et à **l'état** d'une ressource. Aucun de ces champs n'existe dans un corps de requête du contrat : envoyé, il est refusé en 422 (D30) ; et le code ne le lit nulle part dans la requête.
+
+| Donnée | D'où elle vient |
+|---|---|
+| `id` (utilisateur, commande, paiement) | PostgreSQL, `uuidv7()` |
+| `createdAt` | PostgreSQL, `now()` |
+| `userId` d'une commande | le jeton (D22) |
+| `role` | `'client'` à l'inscription ; seul un accès direct à la base le change |
+| `status` d'une commande | `pending` à la création, `paid` par le paiement, `delivered` par le livreur (D26) |
+| `courierId` | la base (affectation hors API) |
+| `items[].unitPriceCents`, `name` | la table `dishes`, **au moment de la commande**, copiés dans la ligne |
+| `totalCents`, `discountCents`, `currency` | calculés à partir des prix en base et de la règle du code promo (D11) |
+| `amountCents`, `currency`, `status` d'un paiement | la commande payée |
+| `expiresIn`, `exp` du jeton | la configuration du serveur (D19) |
+
+**Parce que :** un prix ou un rôle reçu du client est une valeur que le client choisit (`"prix": 0`, `"tarif": "agent"`, cas 6). Masquer un champ dans l'application ne protège rien : n'importe qui peut envoyer la requête à la main. Le prix est **copié** dans la commande : un changement de carte ensuite ne change pas une commande déjà passée ni son paiement.
+
+**Vérifié** (`test/fields.test.ts`) : une commande avec `price`, `totalCents`, `discountCents`, `status`, `userId` ou `currency` → 422 « champ inconnu » sur ce champ, aucune commande en base ; `unitPriceCents` dans une ligne → 422 ; une commande normale → total 24,50 € calculé depuis la base, statut `pending`, `userId` du jeton, prix unitaires de la base ; après une baisse des prix du restaurant à 0,01 €, la commande vaut toujours 24,50 € ; un paiement avec `amountCents: 1` → 422, sans lui → montant égal au total de la commande.
+**Sabotage** (copie de sauvegarde, restaurée) : retirer `additionalProperties: false` de `CreateOrderRequest` → exactement 7 tests tombent : les 6 « commande avec … : 422 » et celui de l'étape 4 « userId dans le corps est refusé », qui repose sur la même liste blanche.
+
+**Limites :** `courierId` n'a pas de route d'affectation : il n'est posé que par le seed. Les montants ne sont pas recalculés si une règle de remise change après coup (voulu : la commande garde le prix convenu).
+
+**Preuve de l'étape 7** (`preuves/bloc2/etape-7/`, base de démo, les quatre requêtes de l'énoncé avec l'état de la base avant et après chacune) :
+- A. `client1` envoie `{"firstName": "Pirate", "role": "admin"}` sur son profil → 422 `role` « champ inconnu » ; en base : « client, prénom Hugo » avant et après.
+- B. Une quantité `-3` → 422 `items.0.quantity` « doit être supérieur ou égal à 1 » ; nombre de commandes inchangé.
+- C. Une commande avec `"price": 0, "totalCents": 0` → 422 sur les deux champs, nombre de commandes inchangé ; C2, la même sans ces champs → 201, total 1 480 centimes = 2 × 740, le prix du plat en base.
+- D. Le livreur de la commande envoie `"status": "teleported"` → 422 « valeur autorisée : delivered » ; statut `paid` avant et après.
+
+**Limite de la preuve :** C2 crée une vraie commande dans la base de démo à chaque exécution du script (une par exécution).
+
 ## D33 – Comment la requête de recherche est construite (bloc 2, étape 8)
 **Question de l'énoncé : comment votre code construit-il la requête envoyée à la base ?**
 
