@@ -4,6 +4,7 @@ import { type AuthConfig, authenticate } from "./auth";
 import { ApiError, errorBody } from "./errors";
 import { contractGuard, type Env, undeclaredRouteGuard } from "./http";
 import { createLoginGuard, type LoginGuardConfig } from "./login-guard";
+import { partnerIsActive } from "./partners";
 import {
   createRateLimiter,
   type RateLimitConfig,
@@ -45,7 +46,9 @@ export function createApp(sql: SQL, options: AppOptions) {
   // Privé par défaut : le jeton est lu ici, exigé par operation() sur chaque
   // route privée. Une route sans déclaration ne renvoie jamais de succès.
   app.use(undeclaredRouteGuard);
-  app.use(authenticate(options.auth));
+  app.use(
+    authenticate(options.auth, (partnerId) => partnerIsActive(sql, partnerId)),
+  );
 
   app.route("/v1/orders", ordersRoutes(sql));
   app.route("/v1/orders", paymentsRoutes(sql));

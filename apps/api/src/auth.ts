@@ -78,6 +78,18 @@ export const tokenExpired = () =>
     "Le jeton a expiré : reconnectez-vous (POST /v1/tokens).",
   );
 
+/**
+ * Partenaire dont l'accès a été retiré (ou dont la ligne n'existe plus), D39.
+ * Comme TOKEN_EXPIRED, on le dit : la réponse dit au partenaire quoi faire et
+ * n'aide pas à fabriquer un jeton (il faut déjà un jeton bien signé pour la voir).
+ */
+export const tokenRevoked = () =>
+  new ApiError(
+    401,
+    "TOKEN_REVOKED",
+    "L'accès de ce partenaire a été retiré : ce jeton n'est plus valable.",
+  );
+
 export function signAccessToken(
   auth: Auth,
   config: AuthConfig,
@@ -178,8 +190,12 @@ export async function verifyAccessToken(
 /**
  * Lit le jeton s'il y en a un, sans rien refuser : c'est `operation()` qui
  * exige un jeton (privé par défaut) et `publicOperation()` qui s'en passe.
+ * `partnerIsActive` relit la ligne d'un partenaire à CHAQUE requête (D39).
  */
-export function authenticate(config: AuthConfig): MiddlewareHandler<{
+export function authenticate(
+  config: AuthConfig,
+  partnerIsActive: (partnerId: string) => Promise<boolean>,
+): MiddlewareHandler<{
   Variables: { auth?: Auth; authError?: ApiError };
 }> {
   return async (c, next) => {
@@ -189,7 +205,14 @@ export function authenticate(config: AuthConfig): MiddlewareHandler<{
       const token = /^Bearer +(\S+)$/i.exec(header)?.[1];
       try {
         if (!token) throw unauthenticated();
-        c.set("auth", await verifyAccessToken(token, config));
+        const auth = await verifyAccessToken(token, config);
+        // La signature dit qui appelle et ce qu'il peut faire ; la ligne
+        // `partners` dit si c'est encore permis. Retrait immédiat, sans changer
+        // la clé ni toucher aux autres jetons. Un compte ne paie pas cette lecture.
+        if (auth.role === "partner" && !(await partnerIsActive(auth.userId))) {
+          throw tokenRevoked();
+        }
+        c.set("auth", auth);
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         c.set("authError", err);

@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { decode, sign } from "hono/jwt";
 import { PARTNER_TTL_SECONDS } from "../src/auth";
 import { checkScopes } from "../src/contract";
-import { issuePartner } from "../src/partners";
+import { issuePartner, revokePartner } from "../src/partners";
 import {
   client,
   createOrder,
   isErrorShape,
+  makeApp,
   makeUser,
   makeWorld,
   resetDb,
@@ -344,5 +345,91 @@ describe("la portée est vérifiée dans operation() (D38)", () => {
     expect(() => checkScopes("op", ["order:read"])).toThrow("x-scopes");
     expect(() => checkScopes("op", "orders:read")).toThrow("x-scopes");
     expect(() => checkScopes("op", [])).toThrow("x-scopes");
+  });
+});
+
+describe("retirer l'accès à un partenaire (D39)", () => {
+  const list = (token: string) =>
+    call(`/v1/restaurants/${w.restaurantId}/orders`, { token });
+
+  test("révoqué : 401 TOKEN_REVOKED dès l'appel suivant ; un autre partenaire et les comptes continuent", async () => {
+    const stats = await issue(w.restaurantId, "Stats Resto");
+    const compta = await issue(w.restaurantId, "Compta Resto");
+    expect((await list(stats.token)).status).toBe(200);
+
+    expect(await revokePartner(sql, stats.partnerId)).toBe("revoked");
+
+    const refused = await list(stats.token);
+    expect(refused.status).toBe(401);
+    expect(isErrorShape(refused.body)).toBe(true);
+    expect(refused.body.error.code).toBe("TOKEN_REVOKED");
+    expect(refused.body.data).toBeUndefined();
+    // Les autres ne sont pas touchés : même clé, même restaurant, rien à refaire.
+    expect((await list(compta.token)).status).toBe(200);
+    expect((await call("/v1/orders")).status).toBe(200);
+    const rows = await sql`
+      SELECT name, revoked_at IS NOT NULL AS revoked FROM partners ORDER BY name`;
+    expect(rows).toEqual([
+      { name: "Compta Resto", revoked: false },
+      { name: "Stats Resto", revoked: true },
+    ]);
+  });
+
+  test("révoqué : 401 sur toute route, avant même le refus du rôle (403)", async () => {
+    const { partnerId, token } = await issue(w.restaurantId);
+    await revokePartner(sql, partnerId);
+    const res = await createOrder(call, w, { token });
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("TOKEN_REVOKED");
+    expect(await count("orders")).toBe(0);
+  });
+
+  test("un jeton bien signé pour un partenaire inconnu (ligne absente) : 401 TOKEN_REVOKED", async () => {
+    const token = await signed({
+      sub: "01900000-0000-7000-8000-000000000001",
+      role: "partner",
+      scope: "orders:read",
+      restaurantId: w.restaurantId,
+    });
+    const res = await list(token);
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("TOKEN_REVOKED");
+  });
+
+  test("révoquer deux fois, ou un inconnu : rien ne change", async () => {
+    const { partnerId } = await issue(w.restaurantId);
+    expect(await revokePartner(sql, partnerId)).toBe("revoked");
+    const [{ revoked_at: first }] =
+      await sql`SELECT revoked_at FROM partners WHERE id = ${partnerId}`;
+    expect(await revokePartner(sql, partnerId)).toBe("already_revoked");
+    const [{ revoked_at: second }] =
+      await sql`SELECT revoked_at FROM partners WHERE id = ${partnerId}`;
+    expect(second).toEqual(first);
+    expect(
+      await revokePartner(sql, "01900000-0000-7000-8000-000000000002"),
+    ).toBe("unknown");
+  });
+
+  test("un compte ne paie aucune lecture de plus : la table partners n'est relue que pour un partenaire", async () => {
+    // Espion qui garde le texte de chaque requête SQL envoyée par l'application.
+    const queries: string[] = [];
+    const spy = new Proxy(sql, {
+      apply(target, thisArg, args) {
+        if (Array.isArray(args[0])) queries.push(args[0].join("?"));
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
+    const spied = client(makeApp({}, spy));
+    const readsPartners = () =>
+      queries.filter((q) => q.includes("FROM partners")).length;
+
+    expect((await spied(`/v1/users/${w.userId}`)).status).toBe(200);
+    expect(queries.length).toBeGreaterThan(0);
+    expect(readsPartners()).toBe(0);
+    // Témoin : avec un jeton partenaire, la ligne est relue une fois par requête.
+    const { token } = await issue(w.restaurantId);
+    await spied(`/v1/restaurants/${w.restaurantId}/orders`, { token });
+    await spied(`/v1/restaurants/${w.restaurantId}/orders`, { token });
+    expect(readsPartners()).toBe(2);
   });
 });

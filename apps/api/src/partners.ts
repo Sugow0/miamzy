@@ -28,3 +28,31 @@ export async function issuePartner(
   );
   return { partnerId: row.id, token };
 }
+
+/** Vrai si le partenaire existe et n'a pas été révoqué. Relu à chaque requête (D39). */
+export async function partnerIsActive(
+  sql: SQL,
+  partnerId: string,
+): Promise<boolean> {
+  const [row] = await sql`
+    SELECT 1 FROM partners WHERE id = ${partnerId} AND revoked_at IS NULL`;
+  return row !== undefined;
+}
+
+/**
+ * Retire l'accès d'UN partenaire : `revoked_at` est posé, rien d'autre ne change
+ * (ni la clé de signature, ni les autres partenaires, ni les comptes). La ligne est
+ * gardée : on sait à qui l'accès avait été donné, et quand il a été retiré.
+ */
+export async function revokePartner(
+  sql: SQL,
+  partnerId: string,
+): Promise<"revoked" | "already_revoked" | "unknown"> {
+  const [revoked] = await sql`
+    UPDATE partners SET revoked_at = now()
+    WHERE id = ${partnerId} AND revoked_at IS NULL
+    RETURNING id`;
+  if (revoked) return "revoked";
+  const [known] = await sql`SELECT 1 FROM partners WHERE id = ${partnerId}`;
+  return known ? "already_revoked" : "unknown";
+}

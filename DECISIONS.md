@@ -911,3 +911,35 @@ Aucun nom de partenaire ni donnée personnelle dans le jeton : il est lisible sa
 - Pas d'index `(restaurant_id, id DESC)` : la liste d'un restaurant s'appuie sur l'index `restaurant_id` ou sur la clé primaire. Suffisant à 250 commandes par restaurant, non mesuré (pas d'`EXPLAIN` dans cette étape).
 - `x-scopes` est une extension maison, comme `x-roles` : les outils OpenAPI standards l'affichent sans la comprendre.
 - Un `?userId=` ou autre paramètre inconnu est ignoré en silence (D22), ici aussi.
+
+## D39 – Retirer l'accès à un partenaire (bloc 2, étape 10)
+**Question de l'énoncé : comment retirez-vous l'accès à ce partenaire sans toucher aux autres ?**
+
+**Choix (groupe) :** une table **`partners`** (`id` UUIDv7, `name`, `restaurant_id` → `restaurants`, `created_at`, `revoked_at` nullable), et **une lecture de sa ligne à chaque requête d'un jeton partenaire**.
+- Le middleware `authenticate` (`src/auth.ts`), après la vérification de la signature, relit la ligne du partenaire (`sub` du jeton) : `SELECT 1 FROM partners WHERE id = $1 AND revoked_at IS NULL`. Partenaire inconnu ou révoqué → **401 `TOKEN_REVOKED`** (« L'accès de ce partenaire a été retiré : ce jeton n'est plus valable. »), sur toute route, avant le contrôle du rôle.
+- Retrait : `bun run partner:revoke <partnerId>` (`apps/api/scripts/partner-revoke.ts`) pose `revoked_at = now()` sur **cette** ligne. Effet à la requête suivante. La clé de signature ne change pas : les jetons des comptes et des autres partenaires restent valables, rien n'est à redistribuer.
+- La ligne n'est jamais supprimée : on garde à qui l'accès avait été donné, et quand il a été retiré. Révoquer deux fois ne change rien (la date de la première révocation est gardée).
+- `TOKEN_REVOKED` est dit au partenaire, comme `TOKEN_EXPIRED` (D19) : il lui dit quoi faire (demander un nouvel accès) et ne l'aide pas à fabriquer un jeton, puisqu'il faut déjà un jeton bien signé pour recevoir ce message.
+
+**Migration :** `20261214120000_partners`, additive (une table neuve, rien n'est modifié). SQL produit par `prisma migrate diff` (lecture seule) puis complété à la main par deux `CHECK` que Prisma ne modélise pas : nom de 1 à 100 caractères visibles, révocation postérieure à la création. Clé étrangère `ON DELETE RESTRICT` écrite explicitement. Appliquée à la base de développement par `bun run db:migrate` (`migrate deploy`) ; `bun run --filter @miamzy/api db:drift` : « No difference detected ». La table est ajoutée au `TRUNCATE` du seed et des tests : sans cela, PostgreSQL refuse de vider `restaurants`, référencée par `partners`.
+
+**Parce que :**
+- C'est la seule façon de retirer **un** accès avant l'expiration sans toucher aux autres : un JWT seul ne peut pas être « repris », et changer la clé révoquerait tout le monde.
+- Le coût est borné : une lecture par clé primaire, **seulement** pour les jetons partenaires. Les comptes gardent le choix de D18 (aucune lecture en base pour décider des droits).
+- C'est ce qui rend acceptables les 30 jours de D37 : la durée de vie ne borne plus la fenêtre d'un jeton volé, la révocation le fait.
+
+**Écarté :**
+- **Durée courte sans liste** (jeton de 15 minutes, comme les comptes) : il faudrait un moyen de le renouveler, donc un secret de plus confié au partenaire, et le retrait attendrait quand même l'expiration du dernier jeton.
+- **Clé opaque en base** : voir D37 ; la ligne `partners` donne la révocation sans second mécanisme d'authentification.
+- Changer `JWT_SECRET` pour retirer un partenaire : déconnecte tous les comptes et tous les autres partenaires.
+- Une liste de jetons révoqués (par `jti`) : il faudrait la garder jusqu'à l'expiration de chaque jeton, et elle ne dit pas qui est autorisé, seulement qui ne l'est plus. La ligne `partners` dit les deux.
+
+**Vérifié** (`test/partners.test.ts`, section « retirer l'accès à un partenaire », 5 tests ; 19 tests dans le fichier) : deux partenaires du même restaurant, le premier révoqué → 401 `TOKEN_REVOKED` dès l'appel suivant, sans donnée ; le second → 200, un client → 200, en base un seul `revoked_at` posé ; un partenaire révoqué qui tente de créer une commande → 401 (pas 403), 0 commande ; un jeton bien signé pour un partenaire sans ligne → 401 `TOKEN_REVOKED` ; révoquer deux fois garde la première date, révoquer un inconnu ne fait rien ; espion des requêtes SQL : une requête de client n'envoie aucune requête sur `partners`, témoin : deux requêtes partenaires en envoient exactement deux. Le script refuse sans argument ou avec autre chose qu'un UUID (code 2), et un id inconnu (code 1).
+
+**Sabotage** (sur une copie de sauvegarde, restaurée et comparée ensuite) : retirer la relecture de la ligne dans `authenticate`. Résultat : 4 rouges sur 136, exactement les 3 tests de refus en 401 et l'espion (qui n'observe plus les 2 lectures attendues). Les autres tests du fichier restent verts : signature, rôle et portée ne dépendent pas de cette lecture.
+
+**Limites assumées :**
+- Une lecture SQL par requête de partenaire : si la base est indisponible, le partenaire reçoit une erreur, même avec un jeton valable. Un cache de quelques secondes réduirait le coût, au prix d'un délai de révocation.
+- Une requête déjà en cours au moment de la révocation se termine normalement : le retrait vaut pour la requête **suivante**.
+- La révocation se fait par un script sur la machine : aucune trace de **qui** a révoqué (seulement quand).
+- `partner:issue` et `partner:revoke` écrivent dans la base désignée par `DATABASE_URL` sans garde-fou d'hôte (contrairement au seed, ils ne vident rien) : un administrateur qui pointe le `.env` vers la production émet un vrai accès, ce qui est voulu.
