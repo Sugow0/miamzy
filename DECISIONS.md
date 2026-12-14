@@ -832,3 +832,54 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Vérifié** (`test/brute-force.test.ts`, 102 tests au total) : avec les réglages de production du limiteur (60 en rafale, 1/s) et la même horloge, 61 essais sur un compte donnent 5 × `401`, puis 55 × `LOGIN_LOCKED`, puis `RATE_LIMITED` au 61e seulement. Sans le blocage du compte, les 60 premiers mots de passe auraient été vérifiés.
 
 **Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.
+
+## D33 – Comment la requête de recherche est construite (bloc 2, étape 8)
+**Question de l'énoncé : comment votre code construit-il la requête envoyée à la base ?**
+
+**Réponse :** avec un **gabarit étiqueté de `Bun.sql`** (`sql\`...\``), jamais en collant du texte. Le texte de la requête est fixe ; ce que le client envoie n'y entre que comme **paramètre**. La ligne qui construit la requête, `apps/api/src/routes/restaurants.ts:40`, dans `GET /v1/restaurants?q=` (contrat 2.4.0) :
+
+```ts
+      const rows: RestaurantRow[] = await sql`
+        SELECT id, name FROM restaurants
+        WHERE name ILIKE ${containsPattern(q)}
+        ORDER BY name, id
+        LIMIT 20`;
+```
+
+`${containsPattern(q)}` n'est **pas** une interpolation de chaîne : la fonction `sql` reçoit séparément les morceaux fixes et les valeurs. Bun envoie à PostgreSQL le texte `... WHERE name ILIKE $1 ...`, puis la valeur de `$1` à part (protocole étendu : requête préparée, puis valeurs). PostgreSQL a déjà analysé la requête quand il reçoit la valeur : `' OR '1'='1` est cherché comme un nom de restaurant, il ne peut pas devenir du SQL.
+
+**Ce que fait la route (choix du groupe) :**
+- privée, `x-roles: [client, courier, admin]` ; `q` obligatoire, 2 à 50 caractères, aucun caractère de contrôle (borne du contrat) ;
+- recherche « contient », insensible à la casse (`ILIKE`) ; les accents comptent (pas d'`unaccent`) ;
+- 20 résultats au plus, triés par nom puis id ; réponse `{ "data": [{ "id", "name" }] }`, liste vide si rien ne correspond. Pas de `nextCursor` : une recherche de 2 caractères qui trouve plus de 20 restaurants demande d'affiner, pas de paginer.
+
+**`q` invalide : 400 `INVALID_PARAMETER`, pas 422.** La consigne de départ disait 422 ; c'est une erreur de consigne, pas un choix du groupe (qui fixait seulement 2 à 50 caractères). `q` est un **paramètre** de la requête : comme `limit=101` (D6, D7), il est refusé en 400 par le validateur dérivé du contrat. 422 reste réservé aux **corps** lisibles mais refusés. Obtenir 422 aurait demandé un `if` dans la route qui doublonne la borne du contrat.
+
+**`%`, `_` et `\` échappés côté serveur** (`containsPattern`, ligne 25 du même fichier). Dans un motif `LIKE`, `%` veut dire « n'importe quelle suite » et `_` « n'importe quel caractère » ; `\` est le caractère d'échappement par défaut de PostgreSQL. Sans échappement, `?q=%%` ne serait pas une injection SQL (la valeur reste un paramètre), mais il renverrait toute la table : le client choisirait le motif au lieu du texte cherché. On préfixe ces trois caractères d'un `\` avant d'entourer `q` de `%...%`.
+
+**Révisé :** D14 prévoyait la recherche ouverte sans jeton. Le groupe l'a fermée (privée par défaut, comme le reste du bloc 2) : un annuaire public des restaurants n'est demandé par aucune étape.
+
+**Écarté :**
+- Concaténer (`"... ILIKE '%" + q + "%'"`) ou `sql.unsafe(...)` : c'est l'injection du cours. Le garde-fou de D34 le refuse.
+- Nettoyer `q` (retirer les apostrophes, liste noire de mots) : on ne peut pas énumérer tout ce qui est dangereux, et on abîme des noms légitimes (`L'Ardoise`). Le paramètre rend l'apostrophe inoffensive sans la retirer.
+- `position(lower(q) IN lower(name)) > 0` (pas de jokers à échapper) : correct aussi, mais `ILIKE` est la forme que tout le monde lit, et celle qu'un index trigramme saura servir plus tard.
+- Recherche plein texte (`tsvector`) : trouve des mots entiers, pas `piz` dans « Pizza ».
+
+**Vérifié** (`test/search.test.ts`, 11 tests, sur 8 restaurants dont 3 pizzerias et des noms contenant `%`, `_` et `\`) :
+- `?q=piz` → exactement les 3 pizzerias, triées par nom, clés `id` et `name` seulement ; `PIZ` et `pIz` → les mêmes ;
+- `?q=' OR '1'='1` → 200 et `{"data": []}` ; témoin : la table a bien 8 restaurants et `sushi` en trouve 1 ;
+- `?q=x'; DROP TABLE restaurants; --` → 0 résultat, la table a toujours 8 lignes ;
+- `?q=%%` et `?q=__` → 0 résultat ; témoins : `0%` trouve « 100% Bio », `r_` trouve « Bar_Tabac », `k\S` trouve « Back\Slash » ;
+- 25 pizzerias de plus → 20 résultats ;
+- `q` absent, d'un caractère ou de 51 → 400 `INVALID_PARAMETER` sur `q` (témoin : 2 et 50 caractères acceptés) ; un `q` contenant un caractère NUL → 400, jamais 500 ;
+- sans jeton → 401 ; livreur et admin → 200.
+
+**Sabotages** (sur une copie de sauvegarde, restaurée ensuite) :
+- retirer `%` de l'échappement (`/[\\_]/g`) : exactement 1 test rouge, « ?q=%% ne renvoie pas toute la table : % est un caractère ordinaire ». Les autres restent verts, et c'est attendu : `_` et `\` sont toujours échappés, et aucune valeur n'entre dans le texte SQL ;
+- remplacer le gabarit par `sql.unsafe("... ILIKE '" + containsPattern(q) + "' ...")` (la vraie injection) : 3 tests rouges, le garde-fou de D34 et deux tests de ce fichier : `' OR '1'='1` renvoie alors **les 8 restaurants**, et la tentative de `DROP TABLE` répond 500 (la requête collée devient invalide). La table de test était intacte ensuite (suite complète verte).
+
+**Limites assumées :**
+- Aucun index sur `restaurants.name` : `ILIKE '%piz%'` parcourt toute la table. Avec 20 restaurants c'est sans effet ; avec des milliers, il faudrait un index trigramme (`pg_trgm`, extension et migration non décidées, donc pas ajoutées).
+- Recherche sur le nom seulement : `piz` trouve « Pizza Napoli », pas « Trattoria Roma », qui sert pourtant des pizzas. Le seed n'a qu'une pizzeria par son nom.
+- Sensible aux accents : `creperie` ne trouve pas « La Crêperie Bretonne ».
+- Le tri par nom dépend de la collation de la base (majuscules et minuscules mêlées).
