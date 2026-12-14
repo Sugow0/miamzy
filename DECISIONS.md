@@ -832,3 +832,56 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Vérifié** (`test/brute-force.test.ts`, 102 tests au total) : avec les réglages de production du limiteur (60 en rafale, 1/s) et la même horloge, 61 essais sur un compte donnent 5 × `401`, puis 55 × `LOGIN_LOCKED`, puis `RATE_LIMITED` au 61e seulement. Sans le blocage du compte, les 60 premiers mots de passe auraient été vérifiés.
 
 **Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.
+
+## D35 – Nos secrets, tous (bloc 2, étape 9)
+**Question de l'énoncé : quels sont vos secrets ? Listez-les tous.**
+
+**Réponse :** trois secrets, plus deux variables qui recopient l'un d'eux. Tous vivent dans `.env`, à la racine, ignoré par Git (`.gitignore`, ligne 2) et jamais commité (`git log --all -- .env` : 0 commit).
+
+| Secret | Rôle | Où il vit | Qui le génère | S'il fuit |
+|---|---|---|---|---|
+| `JWT_SECRET` | Clé HMAC qui signe et vérifie les jetons (HS256, D17) | `.env`, lu par `src/index.ts` | Chaque poste, 32 octets aléatoires (D36) | N'importe qui signe un jeton valide, avec l'identité et le rôle de son choix (`admin` compris) : l'API entière est ouverte. Remède : changer la clé, tous les jetons émis deviennent invalides (au plus 15 minutes de reconnexion). |
+| `DB_PASSWORD` | Mot de passe du rôle PostgreSQL `miamzy`, propriétaire de la base | `.env`, lu par `docker-compose.yml` à la création du volume | Chaque poste (D36) | Lecture et écriture de toute la base (e-mails, téléphones, hash) pour qui atteint le port 5434. Le port est publié sur toutes les interfaces de la machine : un voisin du même réseau wifi suffit. |
+| `DATABASE_URL`, `TEST_DATABASE_URL` | Mêmes identifiants, sous forme d'URL (API, Prisma, seed, tests) | `.env` | Recopient `DB_PASSWORD` | Comme `DB_PASSWORD`. |
+| `DEMO_PASSWORD` | Mot de passe des 4 comptes de démo, dont l'admin (D16) | `.env`, lu par `db/seed.ts` et `preuves/bloc2/lib.sh` (jamais affiché) | Chaque poste (D36) | Connexion en admin à l'API de ce poste. Les comptes de démo n'existent que dans une base locale seedée. |
+
+**Valeurs écrites dans le dépôt, mais qui ne sont pas des secrets (assumé) :**
+
+| Valeur | Où | Pourquoi ce n'est pas un secret |
+|---|---|---|
+| `ci_only_not_a_secret` | `.github/workflows/ci.yml` | Mot de passe d'un PostgreSQL de service créé pour un seul job de CI, joignable seulement depuis ce job, détruit avec lui, qui ne contient que les données des tests. Le connaître ne donne accès à rien. Un secret GitHub n'apporterait rien et cacherait une valeur qu'il faut pouvoir lire pour rejouer la CI. Le nom de la valeur le dit. Non modifié par cette étape. |
+| `cle-de-test-uniquement-…` | `apps/api/test/helpers.ts` | Clé des tests : elle signe des jetons pour une base `*_test` vidée à chaque test. L'API réelle prend sa clé dans `.env` : un jeton signé avec la clé des tests y est refusé (401). |
+| Mots de passe des comptes de test et de preuve | `apps/api/test/*.ts`, `preuves/bloc2/*/capturer.sh` et `captures.txt` | Comptes jetables, créés par le test ou le script sur une base locale (D16 : jamais `DEMO_PASSWORD` dans une capture). |
+| Jetons JWT des captures | `preuves/bloc2/etape-2` et `etape-3` | Jetons de 15 minutes, expirés depuis. L'un d'eux est signé par la clé locale actuelle : il ne la révèle pas, et une clé de 32 octets aléatoires ne se retrouve pas par essais (2^256 possibilités). |
+| `miamzy_dev` | Historique Git (`docker-compose.yml`, `.env.example`, `README.md`) | **C'était un secret** : le mot de passe de développement de la base, en valeur par défaut. Il est public pour toujours (historique). Il est donc **retiré** (ce commit) **et changé** sur chaque poste (procédure en D36). |
+
+Hors du dépôt, et hors de cette liste : les identifiants GitHub de chacun (gestionnaire de `git`, `gh`). La CI n'utilise aucun secret GitHub (`permissions: contents: read`, `persist-credentials: false`, D12).
+
+**Choix :**
+- **Aucune valeur par défaut pour un secret.** `docker-compose.yml` passe de `${DB_PASSWORD:-miamzy_dev}` à `${DB_PASSWORD:?…}` : sans `DB_PASSWORD`, ou vide, Docker refuse avec « DB_PASSWORD manquant dans .env, lancez bun run setup:env ». L'API refusait déjà de démarrer sans `JWT_SECRET` (D17), le seed sans `DEMO_PASSWORD` (D16).
+- **La clé de signature fait au moins 32 caractères**, sinon l'API refuse de démarrer (`parseJwtSecret`, `src/auth.ts`, reporté depuis D17 et D19). Le message d'erreur ne répète pas la clé refusée.
+- **`.env.example` garde les clés, sans valeur pour les secrets.** `DATABASE_URL` et `TEST_DATABASE_URL` gardent leur forme, sans mot de passe (`postgres://miamzy:@localhost:5434/miamzy`) : on voit où il se place. Les réglages qui ne sont pas des secrets (`PORT`, limiteur, `TRUST_PROXY`, `JWT_TTL_SECONDS`) gardent leur valeur de développement : ils ne protègent rien, et un fichier sans valeur du tout obligerait chacun à les deviner.
+- **L'historique n'est pas réécrit** (choix du groupe) : l'ancienne valeur est changée, elle ne sert donc plus à rien (astuce de l'énoncé).
+
+**Parce que :**
+- Une valeur par défaut est écrite dans le dépôt : elle est publique dès que le dépôt l'est, et toute base lancée sans `.env` la reçoit sans bruit. Un refus explicite coûte une commande à un nouveau membre ; un défaut connu ouvre toutes les bases créées sans y penser.
+- HS256 n'est sûr qu'avec une clé longue : avec une clé courte, un seul jeton intercepté suffit pour la retrouver hors ligne, par essais, sans aucune limite de débit. 32 caractères est le plancher demandé par l'énoncé.
+
+**Écarté :**
+- **Réécrire l'historique** (`git filter-repo`) pour effacer `miamzy_dev` : tous les SHA changent, les PR empilées et les clones existants cassent, et les copies déjà faites (clones, forks, caches) gardent l'ancienne valeur. Changer la valeur protège ; l'effacer seulement ne protège pas.
+- **Garder le défaut `miamzy_dev` « pour le confort »** : c'est exactement le secret dans le code que l'étape interdit.
+- **Un secret GitHub pour la base de la CI** : voir le tableau, il ne protégerait rien.
+- **Refuser une clé « pas assez aléatoire »** (trop peu de caractères différents, par exemple) : un tel contrôle se contourne et donne une fausse assurance. La clé est générée aléatoirement (D36) ; la longueur est le seul contrôle vérifiable au démarrage.
+
+**Vérifié :**
+- `docker compose config` sans `DB_PASSWORD`, puis avec `DB_PASSWORD` vide, sur une copie de `docker-compose.yml` hors du dépôt : code 1 et le message ci-dessus, dans les deux cas. Témoin : avec une valeur, elle est bien utilisée.
+- `test/secrets.test.ts` (4 tests) : l'API lancée avec une clé de 31 caractères s'arrête avec le code 1 et « JWT_SECRET trop courte » ; sans clé, code 1 et « JWT_SECRET manquant » ; le message ne contient pas la clé refusée ; à la lecture, 31 caractères refusés et 32 acceptés (témoin).
+- **Sabotage** (sur une copie de sauvegarde, restaurée ensuite) : retirer le contrôle de longueur. Résultat : exactement 3 tests rouges sur 4, ceux qui envoient une clé courte (l'API démarre et le test la coupe au bout de 3 secondes). « Sans clé » reste vert, c'est attendu : ce contrôle-là n'a pas été retiré.
+- `.env` : ignoré (`git check-ignore -v .env` → `.gitignore:2:.env`), 0 fichier suivi, 0 commit qui l'a contenu.
+
+**Limites assumées :**
+- **La longueur ne prouve pas l'aléa** : 32 fois la lettre `a` passe le contrôle. Seule la génération (D36) garantit une clé aléatoire.
+- `miamzy_dev` reste lisible dans l'historique. Il n'ouvre plus rien **une fois la rotation faite sur chaque poste** (D36) ; tant qu'elle n'est pas faite, une base existante l'accepte toujours (le volume garde le mot de passe de sa création).
+- Les secrets sont en clair dans `.env` : quiconque lit les fichiers de la session (sauvegarde, logiciel malveillant, autre utilisateur avec accès) les lit.
+- Le port 5434 est publié sur toutes les interfaces. **Proposition, non appliquée** (hors du changement approuvé pour `docker-compose.yml`) : `"127.0.0.1:5434:5432"`, pour que la base ne soit joignable que depuis la machine elle-même.
+- Toute commande `docker compose` (y compris `db:down`) lit maintenant `DB_PASSWORD` : sans `.env`, elle s'arrête sur le même message.
