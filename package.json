@@ -17,8 +17,8 @@
     "db:seed": "bun run --filter @miamzy/api db:seed",
     "db:status": "bun run --filter @miamzy/api db:status",
     "gen:types": "bun run --filter @miamzy/api gen:types",
-    "partner:issue": "bun --env-file=.env apps/api/scripts/partner-issue.ts",
-    "partner:revoke": "bun --env-file=.env apps/api/scripts/partner-revoke.ts"
+    "partner:issue": "cd apps/api && bun run partner:issue",
+    "partner:revoke": "cd apps/api && bun run partner:revoke"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8"

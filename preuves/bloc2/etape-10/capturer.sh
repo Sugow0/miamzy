@@ -11,12 +11,16 @@ PSQL="docker exec miamzy-db-1 psql -U miamzy -d miamzy -At"
 hide() { sed -E 's/Bearer [A-Za-z0-9._-]+/Bearer <jeton>/'; }
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
+# show_cmd : la commande tapée (`bun run partner:…`), pas les deux lignes que Bun
+# affiche en déléguant au workspace (`cd apps/api && …`, puis la commande interne).
+show_cmd() { sed -E '/^\$ bun --env-file/d; s/^\$ cd apps\/api \&\& /$ /'; }
+
 # issue <nom> <restaurant> : émet un jeton par le script d'administration. Le jeton
 # (sortie standard) va dans un fichier temporaire ; les messages (sortie d'erreur,
 # sans secret) sont affichés.
 issue() {
   (cd "$ROOT" && bun run partner:issue "$1" "$2") > "$TMP/token" 2> "$TMP/msg"
-  sed -E 's/^\$ .*partner-issue\.ts/$ bun run partner:issue/' "$TMP/msg"
+  show_cmd < "$TMP/msg"
   cat "$TMP/token"
 }
 # payload <jeton> : la partie du milieu, décodée (base64url complété à la bonne longueur).
@@ -97,7 +101,7 @@ echo "même corps que pour un restaurant qui n'existe pas : $([ "$A" = "$B" ] &&
 echo "commandes de l'autre restaurant en base : $($PSQL -c "SELECT count(*) FROM orders WHERE restaurant_id = '$OTHER'") (aucune renvoyée)"
 
 echo; echo "### F. Bonus : retirer l'accès à ce partenaire, puis le même appel qu'en B : 401"
-(cd "$ROOT" && bun run partner:revoke "$PID" 2>&1) | sed -E 's/^\$ .*partner-revoke\.ts/$ bun run partner:revoke/'
+(cd "$ROOT" && bun run partner:revoke "$PID" 2>&1) | show_cmd
 show "F1. même appel qu'en B, partenaire révoqué : 401" "$API/v1/restaurants/$REST/orders?limit=1" -H "Authorization: Bearer $TP" | hide
 echo "F2. l'autre partenaire du même restaurant, même clé de signature : $(curl -s -o /dev/null -w '%{http_code}' "$API/v1/restaurants/$REST/orders?limit=1" -H "Authorization: Bearer $TP2")"
 echo "lignes partners de cette preuve : $($PSQL -c "SELECT string_agg(name || ' revoked_at ' || coalesce(to_char(revoked_at, 'YYYY-MM-DD HH24:MI:SS'), 'NULL'), ' ; ' ORDER BY name) FROM partners WHERE id IN ('$PID', '$(payload "$TP2" | jq -r .sub)')")"

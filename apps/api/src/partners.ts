@@ -20,10 +20,12 @@ export async function issuePartner(
   const [row] = await sql`
     INSERT INTO partners (name, restaurant_id)
     SELECT ${name}, id FROM restaurants WHERE id = ${restaurantId}
-    RETURNING id`;
+    RETURNING id, restaurant_id`;
   if (!row) return null;
+  // On signe l'id tel que la base le renvoie (forme canonique, en minuscules),
+  // pas tel qu'il a été tapé : `ABC…` et `abc…` sont le même restaurant.
   const token = await signPartnerToken(
-    { partnerId: row.id, restaurantId },
+    { partnerId: row.id, restaurantId: row.restaurant_id },
     secret,
   );
   return { partnerId: row.id, token };

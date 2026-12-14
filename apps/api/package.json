@@ -11,7 +11,9 @@
     "db:migrate:dev": "bun --env-file=../../.env prisma migrate dev",
     "db:seed": "bun --env-file=../../.env db/seed.ts",
     "db:status": "bun --env-file=../../.env prisma migrate status",
-    "db:drift": "bun --env-file=../../.env prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code"
+    "db:drift": "bun --env-file=../../.env prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code",
+    "partner:issue": "bun --env-file=../../.env scripts/partner-issue.ts",
+    "partner:revoke": "bun --env-file=../../.env scripts/partner-revoke.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

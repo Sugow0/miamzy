@@ -36,7 +36,8 @@ export function partnerOrdersRoutes(sql: SQL) {
         // Le restaurant vient du jeton vérifié (D22), l'URL doit le désigner.
         // Un autre restaurant est introuvable, exactement comme un restaurant
         // qui n'existe pas : on ne confirme pas son existence (D24).
-        if (id !== auth.restaurantId) {
+        // En minuscules : un UUID n'est pas sensible à la casse (revue PR #25).
+        if (id.toLowerCase() !== auth.restaurantId?.toLowerCase()) {
           throw notFound(
             "RESTAURANT_NOT_FOUND",
             "Aucun restaurant ne porte cet identifiant.",

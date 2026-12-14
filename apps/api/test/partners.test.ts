@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { decode, sign } from "hono/jwt";
+import { parse } from "yaml";
 import { PARTNER_TTL_SECONDS } from "../src/auth";
 import { checkScopes } from "../src/contract";
 import { issuePartner, revokePartner } from "../src/partners";
@@ -437,5 +438,67 @@ describe("retirer l'accès à un partenaire (D39)", () => {
     await spied(`/v1/restaurants/${w.restaurantId}/orders`, { token });
     await spied(`/v1/restaurants/${w.restaurantId}/orders`, { token });
     expect(readsPartners()).toBe(2);
+  });
+});
+
+describe("revue de la PR #25", () => {
+  test("chaque route du code est au même chemin et à la même méthode dans le contrat, et inversement", async () => {
+    type Spec = {
+      paths: Record<string, Record<string, { operationId: string }>>;
+    };
+    const spec = parse(
+      await Bun.file(
+        new URL("../../../contracts/openapi.yaml", import.meta.url),
+      ).text(),
+    ) as Spec;
+    const inContract = Object.entries(spec.paths).flatMap(([path, methods]) =>
+      Object.keys(methods).map((m) => `${m.toUpperCase()} ${path}`),
+    );
+    // Routes montées dans Hono (`:id` devient `{id}`), sans les middlewares.
+    const inCode = makeApp()
+      .routes.filter((r) => r.method !== "ALL")
+      .map((r) => `${r.method} ${r.path.replace(/:(\w+)/g, "{$1}")}`);
+    expect(inCode.sort()).toEqual(inContract.sort());
+    // Les deux opérations qu'une fusion a mélangées (une `patch` rattachée au
+    // mauvais chemin) : chacune à sa place.
+    expect(spec.paths["/v1/users/{id}"]?.patch?.operationId).toBe("updateUser");
+    expect(
+      Object.keys(spec.paths["/v1/restaurants/{id}/orders"] ?? {}),
+    ).toEqual(["get"]);
+  });
+
+  test("un UUID n'est pas sensible à la casse : émis en majuscules, le jeton porte l'id de la base", async () => {
+    const { token } = await issue(w.restaurantId.toUpperCase());
+    expect(decode(token).payload.restaurantId).toBe(w.restaurantId);
+    for (const id of [w.restaurantId, w.restaurantId.toUpperCase()]) {
+      const res = await call(`/v1/restaurants/${id}/orders`, { token });
+      expect(res.status).toBe(200);
+    }
+  });
+
+  test("et l'inverse : un jeton qui porte l'id en majuscules ouvre l'URL en minuscules", async () => {
+    const { partnerId } = await issue(w.restaurantId);
+    const token = await signed({
+      sub: partnerId,
+      role: "partner",
+      scope: "orders:read",
+      restaurantId: w.restaurantId.toUpperCase(),
+    });
+    const res = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+      token,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  test("la base refuse un nom de partenaire sans caractère visible (tabulations, sauts de ligne) ou trop long", async () => {
+    const insert = async (name: string) =>
+      sql`INSERT INTO partners (name, restaurant_id) VALUES (${name}, ${w.restaurantId})`;
+    for (const name of ["   ", "\t\n", "x".repeat(101)]) {
+      await expect(insert(name)).rejects.toThrow("partners_name_not_blank");
+    }
+    // Témoin : un nom normal, et 100 caractères accentués, passent.
+    await insert("Stats Resto");
+    await insert("é".repeat(100));
+    expect(await count("partners")).toBe(2);
   });
 });
