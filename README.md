@@ -10,7 +10,7 @@ Prérequis : [Bun](https://bun.sh) 1.2 ou plus, [Docker](https://docs.docker.com
 
 ```bash
 bun install --frozen-lockfile
-bun run setup:env    # crée .env depuis .env.example, avec vos propres secrets (voir « Secrets »)
+bun run setup:env    # crée .env avec vos propres secrets ; base déjà là : voir « Secrets »
 bun run db:up        # PostgreSQL 18 (Docker)
 bun run db:migrate
 bun run db:seed      # vide les tables, puis 20 restaurants et 5 000 commandes
@@ -27,6 +27,7 @@ Aucun secret n'est dans le dépôt ([`DECISIONS.md`](DECISIONS.md) D35 et D36). 
 
 - `bun run setup:env` crée `.env` à partir de `.env.example` et tire au hasard `DB_PASSWORD` (repris dans les deux URL de base), `DEMO_PASSWORD` et `JWT_SECRET` (64 caractères hexadécimaux). Aucune valeur n'est affichée.
 - Il refuse d'écraser un `.env` existant (code de sortie 1) : la base déjà créée garde le mot de passe de sa création. Pour changer un secret, suivre la procédure de D36.
+- **Vous avez déjà une base** (nouveau worktree ou nouveau clone, alors que le serveur PostgreSQL du port 5434 tourne déjà) : un mot de passe tiré au hasard serait refusé par ce serveur. Reprenez celui d'un `.env` existant, sans l'afficher : `bun run setup:env --db-password-from ../miamzy/.env` (chemin relatif à la racine du dépôt), puis `bun run db:migrate`, sans `db:up`. Seul `DB_PASSWORD` est repris ; `JWT_SECRET` et `DEMO_PASSWORD` sont tirés au hasard.
 - Le mot de passe des comptes de démo (`client1@miamzy.test`, `admin@miamzy.test`…) est votre `DEMO_PASSWORD`, à lire dans votre `.env`.
 - Sans `.env`, rien ne démarre : `docker compose` exige `DB_PASSWORD`, l'API exige une `JWT_SECRET` de 32 caractères au moins, le seed exige `DEMO_PASSWORD`.
 

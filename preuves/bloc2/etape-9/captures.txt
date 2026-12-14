@@ -1,6 +1,6 @@
 # Bloc 2, étape 9 : aucun secret dans le code ni dans l'historique Git
-historique fouillé : 178 commits de toutes les branches et étiquettes,
-413 versions de fichiers, 43348 lignes ajoutées
+historique fouillé : 186 commits de toutes les branches et étiquettes,
+458 versions de fichiers, 47553 lignes ajoutées
 
 ### A. Le fichier de secrets est ignoré par Git
 $ git check-ignore -v .env
@@ -24,19 +24,20 @@ JWT_SECRET : 64 caractères (32 au moins, sinon l'API refuse de démarrer), hexa
 variable       longueur  versions de fichiers  messages de commit  fichiers suivis aujourd'hui
 JWT_SECRET     64        0                     0                   0
 DEMO_PASSWORD  21        0                     0                   0
-DB_PASSWORD    10        9                     0                   2
+DB_PASSWORD    10        13                    0                   2
 attendu : 0 partout
 DB_PASSWORD : TROUVÉ. Sur ce poste, c'est encore l'ancien mot de passe public miamzy_dev (section F) :
               la rotation de DECISIONS.md D36 n'est pas encore faite. Rejouer cette preuve après la rotation.
-témoin 1, une valeur connue du dépôt (ci_only_not_a_secret) : 9 versions, 0 messages, 3 fichiers suivis
+témoin 1, une valeur connue du dépôt (ci_only_not_a_secret) : 13 versions, 0 messages, 3 fichiers suivis
           -> la même recherche trouve ce qui existe
-témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) : 3 versions de fichiers,
+témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) : 6 versions de fichiers,
           dans docker-compose.yml aujourd'hui : 0
           -> la recherche lit aussi les anciennes versions des fichiers, pas seulement l'état actuel
 
 ### E. Motifs de secret dans toutes les lignes ajoutées de l'historique
 
--> ancien mot de passe de développement de la base : public, retiré du code, à changer (rotation D36) (6)
+-> ancien mot de passe de développement de la base : public, retiré du code, à changer (rotation D36) (7)
+   c0eac1f DECISIONS.md : - Témoins : `ci_only_not_a_secret` est trouvé (9 versions) ; l'ancien défaut `${DB_PASSWORD:-miam
    14e4d30 DECISIONS.md : bun -e 'const s = new Bun.SQL("postgres://miamzy:miamzy_dev@localhost:5434/miamzy"); await s`select 
    a2656f7 DECISIONS.md : - **Aucune valeur par défaut pour un secret.** `docker-compose.yml` passe de `${DB_PASSWORD:-miamzy
    82ba4d3 .env.example : DB_PASSWORD=miamzy_dev
@@ -74,13 +75,23 @@ témoin 2, l'ancien défaut de docker-compose.yml (${DB_PASSWORD:-miamzy_dev}) :
    ca2b8d1 preuves/bloc2/etape-1/captures.txt : $ curl -si -X POST http://localhost:3100/v1/users -H content-type: application/json -d {"email":"pre
    ca2b8d1 preuves/bloc2/etape-1/captures.txt : $ curl -si -X POST http://localhost:3100/v1/users -H content-type: application/json -d {"email":"adm
 
-lignes distinctes trouvées : 26
+lignes distinctes trouvées : 27
 non expliquées : 0 (attendu : 0)
 masquées parce qu'elles contiennent un secret actuel de .env : 0 (attendu : 0)
-témoin des motifs, une ligne fabriquée par motif : 8 détectées sur 8
+témoin des motifs, chacun seul contre sa ligne fabriquée :
+   motif 1, API_TOKEN=fabrique-pour-le-temoin                       : détectée
+   motif 2, const DB_PASSWORD = "fabrique-pour-le-temoin"           : détectée
+   motif 3, image: ${JWT_SECRET:-fabrique}                          : détectée
+   motif 4, secret: "fabrique-pour-le-temoin"                       : détectée
+   motif 5, -----BEGIN RSA PRIVATE KEY-----                         : détectée
+   motif 6, postgres://u:fabrique@h/db                              : détectée
+   motif 7, ghp_FABRIQUEpourleTEMOINfabriquePOURleTEMOIN00          : détectée
+   motif 8, eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZW1vaW4ifQ.signature   : détectée
+   motif 9, const key = process.env.JWT_SECRET ?? "secret-en-dur";  : détectée
+témoin inverse, « DB_PASSWORD: process.env.DB_PASSWORD » (reconnue par le motif 1, sans repli) : 0 ligne gardée (attendu : 0)
 
 ### F. L'ancien mot de passe miamzy_dev
-versions de fichiers qui le contiennent : 9, messages de commit : 0
+versions de fichiers qui le contiennent : 13, messages de commit : 0
 commits qui l'ont écrit dans un fichier, et où :
    1ce5937 README.md
    3140ea3 .env.example
@@ -93,7 +104,7 @@ commits qui l'ont écrit dans un fichier, et où :
    b749859 docker-compose.yml
    f5019a8 README.md
 fichiers suivis qui le contiennent aujourd'hui :
-   DECISIONS.md:9
+   DECISIONS.md:14
    preuves/bloc2/etape-9/capturer.sh:1
    (DECISIONS.md l'explique, et cette preuve le cherche : aucun ne l'utilise comme valeur)
 attendu : trouvé. Il est public pour toujours, d'où le changement de valeur (D36) plutôt que la réécriture de l'historique.

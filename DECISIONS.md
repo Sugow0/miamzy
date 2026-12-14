@@ -1101,12 +1101,23 @@ bun run setup:env    # crée .env, secrets tirés au hasard, rien n'est affiché
 bun run db:up && bun run db:migrate && bun run db:seed
 ```
 
+**Vous avez déjà une base** (nouveau worktree ou nouveau clone sur un poste où le serveur PostgreSQL du port 5434 tourne déjà) : son mot de passe est celui de la création du volume, un `DB_PASSWORD` tiré au hasard serait refusé. On reprend celui d'un `.env` existant, sans l'afficher :
+
+```bash
+bun run setup:env --db-password-from ../miamzy/.env   # chemin relatif : depuis la racine du dépôt
+bun run db:migrate                                    # pas de db:up : le serveur tourne déjà
+```
+
+Seul `DB_PASSWORD` est repris (et placé dans les deux URL) ; `JWT_SECRET` et `DEMO_PASSWORD` sont tirés au hasard. Pour les tests d'un worktree, donner à `TEST_DATABASE_URL` une base `*_test` qui lui est propre.
+
 **Le script** (`apps/api/scripts/setup-env.ts`, lancé par `bun run setup:env` à la racine) :
 - lit `.env.example` et recopie chaque ligne telle quelle, sauf les secrets : `DB_PASSWORD` et `DEMO_PASSWORD` reçoivent 16 octets aléatoires (32 caractères hexadécimaux), `JWT_SECRET` 32 octets (64 caractères) ; `DB_PASSWORD` est placé dans `DATABASE_URL` et `TEST_DATABASE_URL` (par l'objet `URL`, pas par remplacement de texte) ;
 - tire les octets avec `randomBytes` de `node:crypto`, le générateur cryptographique du système (et non `Math.random`, prévisible). L'hexadécimal n'a aucun caractère à échapper dans une URL ni dans un shell ;
 - **refuse d'écraser un `.env` existant** : message « Refus : .env existe déjà… », code de sortie 1, fichier intact. Le refus est fait par le système au moment d'écrire (option `wx` : créer seulement), sans fenêtre entre « vérifier » et « écrire » ;
 - crée `.env` lisible par son seul propriétaire (`600`) et n'affiche aucune valeur, seulement les noms et les longueurs ;
-- s'arrête si `.env.example` ne déclare plus l'une des clés attendues, plutôt que d'écrire un `.env` incomplet.
+- s'arrête si `.env.example` ne déclare plus l'une des clés attendues, plutôt que d'écrire un `.env` incomplet ;
+- ramène les fins de ligne Windows (CRLF) à LF, sinon un `\r` finirait dans les valeurs ;
+- avec `--db-password-from <fichier>`, reprend `DB_PASSWORD` de ce fichier (guillemets retirés) ; s'arrête sans rien écrire si le fichier n'existe pas ou n'a pas de `DB_PASSWORD` avec une valeur, avec un message qui ne contient aucune valeur.
 
 **Parce que :**
 - Rien à transmettre, rien à fuir : pas de `.env` envoyé par messagerie, dont l'historique garde une copie hors de notre contrôle.
@@ -1122,27 +1133,29 @@ bun run db:up && bun run db:migrate && bun run db:seed
 **Rotation du mot de passe de la base (à faire sur chaque poste qui utilise encore `miamzy_dev`).** À lancer depuis la racine du dépôt, base démarrée (`bun run db:up`). Le nouveau mot de passe reste dans une variable du shell : il n'est jamais affiché, et il passe à `psql` par l'entrée standard (`printf` est une commande interne du shell, elle n'apparaît pas dans la liste des processus).
 
 ```bash
-# 1. Nouveau mot de passe, jamais affiché
+# 1. L'ancien mot de passe (lu dans .env) et le nouveau, jamais affichés
+OLD_DB_PASSWORD=$(grep '^DB_PASSWORD=' .env | cut -d= -f2-)
 NEW_DB_PASSWORD=$(openssl rand -hex 16)
 
-# 2. Le changer dans la base qui tourne (dans le conteneur, une connexion locale n'a pas besoin de mot de passe)
+# 2 et 3, enchaînés par && : rien ne part si l'ancien est vide, et .env ne change
+# pas si ALTER ROLE échoue. Dans le conteneur, une connexion locale n'a pas besoin
+# de mot de passe.
+: "${OLD_DB_PASSWORD:?DB_PASSWORD absent ou vide dans .env : voir ci-dessous}" &&
 printf "ALTER ROLE miamzy PASSWORD '%s';\n" "$NEW_DB_PASSWORD" \
-  | docker compose exec -T db psql -U miamzy -d miamzy -v ON_ERROR_STOP=1
-# attendu : ALTER ROLE
-
-# 3. Le reporter dans .env : DB_PASSWORD et les deux URL (DATABASE_URL, TEST_DATABASE_URL)
-OLD_DB_PASSWORD=$(grep '^DB_PASSWORD=' .env | cut -d= -f2-)
+  | docker compose exec -T db psql -U miamzy -d miamzy -v ON_ERROR_STOP=1 &&
 sed -i.bak -e "s/^DB_PASSWORD=.*/DB_PASSWORD=$NEW_DB_PASSWORD/" \
   -e "s/:$OLD_DB_PASSWORD@/:$NEW_DB_PASSWORD@/" .env && rm .env.bak
+# attendu : ALTER ROLE
 
-# 4. Contrôler, sans rien afficher de secret
-grep -c ":$NEW_DB_PASSWORD@" .env          # attendu : 2
+# 4. Contrôler, sans rien afficher de secret ni le passer en argument
+grep -c -F -f <(printf ':%s@\n' "$NEW_DB_PASSWORD") .env   # attendu : 2
 bun -e 'const s = new Bun.SQL("postgres://miamzy:miamzy_dev@localhost:5434/miamzy"); await s`select 1`.then(() => console.log("ancien mot de passe ACCEPTÉ : rotation pas faite"), () => console.log("ancien mot de passe refusé")); await s.close();'
 bun run db:status && bun run test
 unset NEW_DB_PASSWORD OLD_DB_PASSWORD
 ```
 
-- La base de test (`miamzy_test` ou une base `*_test` propre à un worktree) est sur le même serveur, avec le même rôle : elle change en même temps. **Tout `.env` qui pointe vers ce serveur** (autres worktrees compris) doit recevoir le nouveau mot de passe (étape 3 dans chacun).
+- La base de test (`miamzy_test` ou une base `*_test` propre à un worktree) est sur le même serveur, avec le même rôle : elle change en même temps. **Tout `.env` qui pointe vers ce serveur** (autres worktrees compris) doit recevoir le nouveau mot de passe : dans le dossier de chacun, relancer seulement le `sed` de l'étape 3 (les deux variables sont encore définies dans le shell), puis le contrôle de l'étape 4.
+- **Si `.env` n'a pas de ligne `DB_PASSWORD`** (fichier créé avant ce modèle), le serveur a été créé avec l'ancien défaut `miamzy_dev` (D35) : ajouter la ligne avant de recommencer à l'étape 1, `printf 'DB_PASSWORD=miamzy_dev\n' >> .env`. Si elle existe mais que le serveur refuse cette valeur, c'est que le mot de passe a déjà été changé : reprendre la valeur d'un `.env` qui fonctionne (son `DATABASE_URL`), pas une valeur devinée.
 - Puis relancer l'API si elle tourne (elle a lu l'ancienne URL au démarrage).
 - **`JWT_SECRET`, facultatif mais gratuit :** la clé n'est pas dans l'historique (preuve ci-dessous), mais un jeton expiré qu'elle a signé est dans la capture de l'étape 2 (D35). La changer ne coûte qu'une reconnexion :
   `sed -i.bak "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak`, puis relancer l'API.
@@ -1157,21 +1170,34 @@ unset NEW_DB_PASSWORD OLD_DB_PASSWORD
 
 **Limites assumées :**
 - **La rotation n'est pas faite par cette étape** : la base partagée par les worktrees en cours accepte encore `miamzy_dev` jusqu'à ce que la procédure soit appliquée. Personne ne peut l'imposer aux autres postes : chacun la lance.
-- À l'étape 3, `sed` reçoit le mot de passe en argument : il est visible un instant dans la liste des processus, pour un autre utilisateur de la même machine. Acceptable sur un poste personnel.
+- À l'étape 3, `sed` reçoit l'ancien et le nouveau mot de passe en argument : ils sont visibles un instant dans la liste des processus, pour un autre utilisateur de la même machine. Acceptable sur un poste personnel. Les autres commandes ne les reçoivent pas en argument (`printf` est interne au shell ; le contrôle de l'étape 4 lit le motif par `grep -f`).
 - Si l'instruction `ALTER ROLE` échouait, PostgreSQL écrirait l'instruction, mot de passe compris, dans le journal du conteneur. Avec une valeur hexadécimale, l'instruction est toujours bien formée.
 - Dans le conteneur, la connexion locale se passe de mot de passe : qui accède à Docker sur le poste est administrateur de la base, quel que soit `DB_PASSWORD`.
 - En production, les secrets viendraient de la plateforme d'hébergement (variables d'environnement, gestionnaire de secrets), pas d'un fichier `.env`. Non traité : il n'y a pas de production.
 - Chaque poste a son propre `DEMO_PASSWORD` : une démonstration sur un autre poste se fait avec le `.env` de ce poste.
 
-**Preuve de l'étape 9** (`preuves/bloc2/etape-9/`, rejouable sans API ni base : `bash preuves/bloc2/etape-9/capturer.sh > preuves/bloc2/etape-9/captures.txt`). Le script fouille les 413 versions de fichiers et tous les messages des 178 commits de toutes les branches et étiquettes au moment de la capture (`git rev-list --all`), plus chaque ligne ajoutée (`git log --all -p`, fusions comprises). Les valeurs de `.env` passent à `grep` par un fichier temporaire supprimé à la fin, jamais en argument, et ne sont jamais affichées.
+**Preuve de l'étape 9** (`preuves/bloc2/etape-9/`, rejouable sans API ni base : `bash preuves/bloc2/etape-9/capturer.sh > preuves/bloc2/etape-9/captures.txt`). Le script fouille les 458 versions de fichiers et tous les messages des 186 commits de toutes les branches et étiquettes au moment de la capture (`git rev-list --all`), plus chaque ligne ajoutée (`git log --all -p`, fusions comprises). Les valeurs de `.env` passent à `grep` par un fichier temporaire supprimé à la fin, jamais en argument, et ne sont jamais affichées.
 - `.env` : ignoré (`.gitignore:2`), 0 fichier suivi, 0 commit ; `.env.example` n'a aucune valeur pour les secrets ni de mot de passe dans les URL.
 - `JWT_SECRET` : 64 caractères hexadécimaux.
-- Secrets actuels de `.env` : `JWT_SECRET` **0** version de fichier, 0 message, 0 fichier suivi ; `DEMO_PASSWORD` **0**, 0, 0 ; `DB_PASSWORD` **trouvé dans 9 versions** : sur le poste de la capture, c'est encore `miamzy_dev`, la rotation n'était pas faite. **À rejouer après la rotation** : attendu 0 partout.
-- Témoins : `ci_only_not_a_secret` est trouvé (9 versions) ; l'ancien défaut `${DB_PASSWORD:-miamzy_dev}` est trouvé dans 3 anciennes versions et 0 fois dans `docker-compose.yml` aujourd'hui : la recherche lit bien l'historique, pas seulement l'état actuel.
-- Motifs génériques (clé de secret suivie d'une valeur, défaut `${VAR:-…}`, littéral `secret`/`password`, clé privée, URL avec mot de passe, jetons GitHub, AWS, OpenAI, Slack, JWT) : 26 lignes distinctes, **toutes expliquées** (ancien `miamzy_dev`, base de la CI, clé des tests, jetons expirés des captures, comptes jetables des tests et des preuves), 0 non expliquée, 0 masquée ; témoin : 8 lignes fabriquées, 8 détectées.
-- `miamzy_dev` : trouvé, comme attendu, dans 9 versions écrites par des commits de `README.md`, `.env.example` et `docker-compose.yml` ; aujourd'hui seulement dans ce journal et dans le script de preuve, qui l'expliquent ou le cherchent ; 0 dans `docker-compose.yml`.
+- Secrets actuels de `.env` : `JWT_SECRET` **0** version de fichier, 0 message, 0 fichier suivi ; `DEMO_PASSWORD` **0**, 0, 0 ; `DB_PASSWORD` **trouvé dans 13 versions** : sur le poste de la capture, c'est encore `miamzy_dev`, la rotation n'était pas faite. **À rejouer après la rotation** : attendu 0 partout.
+- Témoins : `ci_only_not_a_secret` est trouvé (13 versions) ; l'ancien défaut `${DB_PASSWORD:-miamzy_dev}` est trouvé dans 6 anciennes versions et 0 fois dans `docker-compose.yml` aujourd'hui : la recherche lit bien l'historique, pas seulement l'état actuel.
+- Motifs génériques (clé de secret suivie d'une valeur, défaut `${VAR:-…}`, littéral `secret`/`password`, clé privée, URL avec mot de passe, jetons GitHub, AWS, OpenAI, Slack, JWT, repli écrit en dur après une variable de secret) : 27 lignes distinctes, **toutes expliquées** (ancien `miamzy_dev`, base de la CI, clé des tests, jetons expirés des captures, comptes jetables des tests et des preuves), 0 non expliquée, 0 masquée ; témoin : chacun des 9 motifs, seul, détecte sa ligne fabriquée ; témoin inverse : une lecture `process.env` sans repli est écartée.
+- `miamzy_dev` : trouvé, comme attendu, dans 13 versions écrites par des commits de `README.md`, `.env.example` et `docker-compose.yml` ; aujourd'hui seulement dans ce journal et dans le script de preuve, qui l'expliquent ou le cherchent ; 0 dans `docker-compose.yml`.
 
 **Limites de la preuve :**
 - Elle cherche des valeurs exactes et des motifs : un secret encodé (base64) ou coupé en deux lignes lui échapperait.
 - Elle ne voit que l'historique de ce clone : les références que GitHub garde sans qu'on les récupère (`refs/pull/*`), les forks et les objets jamais poussés n'y sont pas. Le nombre de commits varie avec les branches en cours.
-- Les sorties de l'étape 9 elles-mêmes sont exclues des motifs génériques (elles recopient les lignes trouvées) ; la recherche des valeurs exactes, elle, les couvre.
+- Les sorties de l'étape 9 elles-mêmes sont exclues des motifs génériques (elles recopient les lignes trouvées) ; la recherche des valeurs exactes, elle, couvre leurs versions commitées. Le `captures.txt` en cours d'écriture est exclu des « fichiers suivis aujourd'hui » : le script lisait sa propre sortie à moitié écrite (relevé en rejouant la preuve après la revue).
+
+**Revue de code de la PR #24 (corrections avant fusion) :**
+- **Chemins encodés dans les tests** : `new URL(…).pathname` encode les espaces (`Mes Projets` → `Mes%20Projets`), et les tests auraient échoué dans un dossier qui en contient. Remplacé par `join(import.meta.dir, …)`. Le motif n'apparaissait nulle part ailleurs dans le code de cette étape.
+- **Un repli écrit en dur échappait à la preuve** : toute ligne contenant `process.env` était écartée, donc `process.env.JWT_SECRET ?? "secret-en-dur"` aussi. Ne sont plus écartées que les lectures **sans** repli littéral (`?? "…"`, `|| "…"`, `:-…`), et un motif détecte le repli après une variable de secret. Témoin ajouté : cette ligne est détectée ; témoin inverse : `DB_PASSWORD: process.env.DB_PASSWORD` est bien écartée. Sabotage (remettre l'ancien filtre) : exactement ce témoin passe à « NON DÉTECTÉE ».
+- **`setup:env` dans un nouveau worktree ou clone** tirait un `DB_PASSWORD` que le serveur déjà créé ne connaît pas. Nouvelle option `--db-password-from <fichier>` : reprend `DB_PASSWORD` d'un `.env` existant, sans l'afficher, et le place dans les deux URL ; les autres secrets restent tirés au hasard ; un fichier absent ou sans `DB_PASSWORD` arrête le script sans rien écrire. Documentée dans le README et plus haut (« Vous avez déjà une base »). Testée : 3 tests (reprise et URL, lecture avec guillemets et refus, rien d'écrit si la source n'a pas de `DB_PASSWORD`) ; essayée en ligne de commande dans une copie du dépôt (chemin relatif, fichier absent → code 1, option inconnue → code 2). Sabotage : ignorer la valeur reprise → exactement le test de reprise échoue.
+- **Le témoin des motifs comptait des lignes**, pas chaque motif : une ligne reconnue par un autre motif masquait un motif muet. Chaque motif est maintenant essayé seul contre sa propre ligne, un résultat par motif.
+- **Valeurs entre guillemets dans `.env`** (`JWT_SECRET="…"`) : les guillemets et un `\r` final sont retirés avant la recherche et la mesure de longueur, comme Bun les lit.
+- **Le mot de passe passait en argument au contrôle de rotation** (`grep -c ":$NEW_DB_PASSWORD@"`) : remplacé par `grep -c -F -f <(printf ':%s@\n' …)`. Limite mise à jour : seul le `sed` le reçoit encore en argument.
+- **En-têtes de fichier mal reconnus** : toute ligne `+++ ` changeait de fichier, y compris une ligne ajoutée qui commence par `++`. Un en-tête n'est plus reconnu que dans l'en-tête d'un diff (entre `diff --git` et le premier `@@`), juste après une ligne `--- `. Vérifié sur un diff fabriqué : la ligne `++ b/fausse-entete` reste attribuée à son fichier.
+- **Dossier temporaire des tests** : supprimé dans un `finally` (`force: true`), même si le test échoue ; il contient un `.env` avec des secrets.
+- **Fins de ligne Windows** : `.env.example` en CRLF laissait un `\r` dans les valeurs. Ramenées à LF avant découpage ; testé. Sabotage : sans la conversion, le test CRLF échoue, et celui de la reprise aussi (sa source est écrite en CRLF), rien d'autre.
+- **La rotation s'arrête si l'ancien mot de passe est vide** (`: "${OLD_DB_PASSWORD:?…}"`), et `ALTER ROLE` et `sed` sont enchaînés par `&&` : rien ne part, `.env` ne change pas. La procédure dit quoi faire si la ligne `DB_PASSWORD` manque. Rejouée sous zsh sur un PostgreSQL jetable : `.env` sans `DB_PASSWORD` → arrêt, base inchangée (l'ancien mot de passe toujours accepté) ; `.env` complet → ancien refusé, nouveau accepté, contrôle de l'étape 4 → 2, 0 occurrence dans le journal du conteneur.
+- Preuve rejouée et images régénérées ; les chiffres de la preuve ci-dessus sont ceux de la nouvelle capture.

@@ -27,16 +27,37 @@ while read -r blob; do git cat-file blob "$blob" > "$WORK/blobs/$blob"; done < "
 # 2. Tous les messages de commit.
 git log --all --format='%B' > "$WORK/messages"
 # 3. Chaque ligne ajoutée par chaque commit (fusions comprises) : commit, fichier, ligne.
+#    Un en-tête de fichier est un « +++ b/… » (ou « +++ /dev/null ») juste après
+#    un « --- », dans l'en-tête d'un diff (entre « diff --git » et le premier
+#    « @@ ») : une ligne ajoutée qui commence par « ++ » n'en est pas un.
 git log --all -p --diff-merges=first-parent --format='@@commit %h' |
-  awk '/^@@commit / { c = $2; next } /^\+\+\+ / { f = substr($0, 7); next }
-       /^\+/ { print c "\t" f "\t" substr($0, 2) }' > "$WORK/added"
+  awk '/^@@commit / { c = $2; f = ""; head = 0; prev = $0; next }
+       /^diff --git / { head = 1 }
+       /^@@ / { head = 0 }
+       head && prev ~ /^--- / && /^\+\+\+ (b\/|\/dev\/null)/ { f = ($0 ~ /^\+\+\+ b\//) ? substr($0, 7) : "/dev/null"; prev = $0; next }
+       !head && /^\+/ { print c "\t" f "\t" substr($0, 2) }
+       { prev = $0 }' > "$WORK/added"
+
+# env_value <nom> : valeur dans .env, sans le « \r » d'une fin de ligne Windows
+# ni les guillemets qui l'entourent éventuellement (comme les lit Bun).
+env_value() {
+  local v
+  v=$(grep "^$1=" .env | tail -n 1 | cut -d= -f2- || true)
+  v=${v%$'\r'}
+  if [[ $v =~ ^\"(.*)\"$ || $v =~ ^\'(.*)\'$ ]]; then v=${BASH_REMATCH[1]}; fi
+  printf '%s' "$v"
+}
+
+# Fichiers suivis lus aujourd'hui, sauf captures.txt : il est en cours d'écriture
+# par ce script (sa sortie). Ses versions commitées restent fouillées (blobs).
+OWN_OUTPUT=':!preuves/bloc2/etape-9/captures.txt'
 
 # count_value <fichier contenant la valeur> : « versions messages fichiers_suivis »
 count_value() {
   local versions messages tracked
   versions=$({ grep -a -l -F -f "$1" -r "$WORK/blobs" || true; } | wc -l | tr -d ' ')
   messages=$(grep -c -F -f "$1" "$WORK/messages" || true)
-  tracked=$({ git grep -l -F -f "$1" || true; } | wc -l | tr -d ' ')
+  tracked=$({ git grep -l -F -f "$1" -- "$OWN_OUTPUT" || true; } | wc -l | tr -d ' ')
   echo "$versions $messages $tracked"
 }
 
@@ -56,7 +77,7 @@ echo '$ grep -E "^(DB_PASSWORD|DATABASE_URL|TEST_DATABASE_URL|DEMO_PASSWORD|JWT_
 grep -E '^(DB_PASSWORD|DATABASE_URL|TEST_DATABASE_URL|DEMO_PASSWORD|JWT_SECRET)=' .env.example
 
 echo; echo "### C. La clé de signature"
-jwt=$(grep '^JWT_SECRET=' .env | cut -d= -f2- || true)
+jwt=$(env_value JWT_SECRET)
 hex=non; [[ $jwt =~ ^[0-9a-f]+$ ]] && hex=oui
 echo "JWT_SECRET : ${#jwt} caractères (32 au moins, sinon l'API refuse de démarrer), hexadécimal : $hex"
 unset jwt
@@ -66,7 +87,7 @@ printf '%-14s %-9s %-21s %-19s %s\n' variable longueur "versions de fichiers" "m
 : > "$WORK/mask"
 db_is_old=non
 for name in "${SECRETS[@]}"; do
-  value=$(grep "^$name=" .env | cut -d= -f2- || true)
+  value=$(env_value "$name")
   if [ -z "$value" ]; then printf '%-14s absent de .env\n' "$name"; continue; fi
   printf '%s\n' "$value" > "$WORK/value"
   if [ "$name" = DB_PASSWORD ] && [ "$value" = "$OLD_DB_PASSWORD" ]; then
@@ -98,8 +119,9 @@ echo; echo "### E. Motifs de secret dans toutes les lignes ajoutées de l'histor
 # Une ligne suspecte : clé de secret suivie d'une valeur (KEY=valeur, KEY: valeur,
 # KEY = "valeur"), défaut de secret dans un ${VAR:-…}, littéral secret/password,
 # clé privée, URL avec mot de passe, format de jeton connu (GitHub, AWS, OpenAI,
-# Slack), jeton JWT. Les sorties de cette étape (etape-9/) sont exclues : elles
-# recopient les résultats de la recherche elle-même.
+# Slack), jeton JWT, valeur de repli écrite en dur après une variable de secret
+# (process.env.JWT_SECRET ?? "…"). Les sorties de cette étape (etape-9/) sont
+# exclues : elles recopient les résultats de la recherche elle-même.
 KEY='[A-Z0-9_]*(SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*'
 VAL="([\"'][^\"']{6,}[\"']|[A-Za-z0-9_+.@!#%&-]{6,})"
 PATTERNS=(
@@ -111,20 +133,20 @@ PATTERNS=(
   '[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@'
   '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})'
   'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.'
+  "$KEY[[:space:]]*([?][?]|[|][|])[[:space:]]*[\"'\`][^\"'\`]+[\"'\`]"
 )
 printf '%s\n' "${PATTERNS[@]}" > "$WORK/patterns"
 
-# Témoin des motifs : une ligne fabriquée par motif (ces valeurs n'existent nulle part).
-printf '%s\n' 'API_TOKEN=fabrique-pour-le-temoin' 'const DB_PASSWORD = "fabrique-pour-le-temoin"' \
-  'image: ${JWT_SECRET:-fabrique}' 'secret: "fabrique-pour-le-temoin"' '-----BEGIN RSA PRIVATE KEY-----' \
-  'postgres://u:fabrique@h/db' 'ghp_FABRIQUEpourleTEMOINfabriquePOURleTEMOIN00' \
-  'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZW1vaW4ifQ.signature' > "$WORK/witness"
-witness=$(grep -c -E -f "$WORK/patterns" "$WORK/witness" || true)
+# Une ligne qui lit une variable d'environnement (process.env.X) n'est pas une
+# valeur : écartée, SAUF si elle porte un repli littéral (?? "…", || "…", :-…),
+# qui serait un secret écrit en dur.
+FALLBACK="([?][?]|[|][|])[[:space:]]*[\"'\`][^\"'\`]+[\"'\`]|:-[^}]"
+drop_env_reads() { awk -v fb="$FALLBACK" 'index($0, "process.env") == 0 || $0 ~ fb'; }
 
 # Lignes distinctes (fichier + contenu), avec le commit le plus ancien qui l'a ajoutée.
 awk -F'\t' '$2 !~ /^preuves\/bloc2\/etape-9\//' "$WORK/added" |
   { grep -E -f "$WORK/patterns" || true; } |
-  { grep -v 'process\.env' || true; } |
+  drop_env_reads |
   awk -F'\t' '{ k = $2 "\t" $3; if (!(k in first)) order[++n] = k; first[k] = $1 }
               END { for (i = 1; i <= n; i++) print first[order[i]] "\t" order[i] }' > "$WORK/hits"
 masked=0
@@ -162,7 +184,30 @@ echo
 echo "lignes distinctes trouvées : $(wc -l < "$WORK/hits" | tr -d ' ')"
 echo "non expliquées : $(grep -c 'NON EXPLIQUÉ' "$WORK/explained" || true) (attendu : 0)"
 echo "masquées parce qu'elles contiennent un secret actuel de .env : $masked (attendu : 0)"
-echo "témoin des motifs, une ligne fabriquée par motif : $witness détectées sur $(wc -l < "$WORK/witness" | tr -d ' ')"
+
+# Témoin des motifs : chaque motif, seul, contre une ligne fabriquée pour lui
+# (ces valeurs n'existent nulle part), à travers le même filtre que l'historique.
+echo "témoin des motifs, chacun seul contre sa ligne fabriquée :"
+WITNESS=(
+  'API_TOKEN=fabrique-pour-le-temoin'
+  'const DB_PASSWORD = "fabrique-pour-le-temoin"'
+  'image: ${JWT_SECRET:-fabrique}'
+  'secret: "fabrique-pour-le-temoin"'
+  '-----BEGIN RSA PRIVATE KEY-----'
+  'postgres://u:fabrique@h/db'
+  'ghp_FABRIQUEpourleTEMOINfabriquePOURleTEMOIN00'
+  'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZW1vaW4ifQ.signature'
+  'const key = process.env.JWT_SECRET ?? "secret-en-dur";'
+)
+for i in "${!PATTERNS[@]}"; do
+  found=$(printf '%s\n' "${WITNESS[$i]}" | drop_env_reads | { grep -c -E -e "${PATTERNS[$i]}" || true; })
+  verdict="NON DÉTECTÉE"; [ "$found" = 1 ] && verdict=détectée
+  printf '   motif %d, %-55s : %s\n' "$((i + 1))" "${WITNESS[$i]}" "$verdict"
+done
+# Témoin inverse : une simple lecture de variable, sans repli, est bien écartée.
+plain='DB_PASSWORD: process.env.DB_PASSWORD'
+kept=$(printf '%s\n' "$plain" | { grep -E -f "$WORK/patterns" || true; } | drop_env_reads | wc -l | tr -d ' ')
+echo "témoin inverse, « $plain » (reconnue par le motif 1, sans repli) : $kept ligne gardée (attendu : 0)"
 
 echo; echo "### F. L'ancien mot de passe $OLD_DB_PASSWORD"
 printf '%s\n' "$OLD_DB_PASSWORD" > "$WORK/value"
@@ -171,7 +216,7 @@ echo "versions de fichiers qui le contiennent : $versions, messages de commit : 
 echo "commits qui l'ont écrit dans un fichier, et où :"
 awk -F'\t' -v old="$OLD_DB_PASSWORD" 'index($3, old) && $2 !~ /^(DECISIONS\.md|preuves\/bloc2\/etape-9\/)/ { print "   " $1 " " $2 }' "$WORK/added" | sort -u
 echo "fichiers suivis qui le contiennent aujourd'hui :"
-git grep -c -F "$OLD_DB_PASSWORD" | sed 's/^/   /'
+git grep -c -F "$OLD_DB_PASSWORD" -- "$OWN_OUTPUT" | sed 's/^/   /'
 echo "   (DECISIONS.md l'explique, et cette preuve le cherche : aucun ne l'utilise comme valeur)"
 echo "attendu : trouvé. Il est public pour toujours, d'où le changement de valeur (D36) plutôt que la réécriture de l'historique."
 echo "valeur par défaut dans docker-compose.yml aujourd'hui : $(grep -c -F "$OLD_DB_PASSWORD" docker-compose.yml || true)"
