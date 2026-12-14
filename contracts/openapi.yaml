@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 2.2.0
+  version: 2.4.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -19,6 +19,11 @@ info:
       route nouvelle est fermée tant qu'on n'a pas dit à qui elle s'ouvre.
 
     Historique :
+    - 2.4.0 (additif) : recherche de restaurants par nom,
+      `GET /v1/restaurants?q=` (client, livreur, admin). `q` obligatoire, 2 à
+      50 caractères ; recherche « contient », insensible à la casse ; `%`, `_`
+      et `\` sont cherchés comme des caractères ordinaires. 20 résultats au
+      plus, triés par nom.
     - 2.2.0 (additif) : anti force brute sur `POST /v1/tokens`. Après 5 échecs
       sur le même compte (ou 20 depuis la même adresse IP) en 15 minutes, la
       connexion est bloquée 15 minutes : 429 `LOGIN_LOCKED` avec `Retry-After`,
@@ -61,6 +66,7 @@ tags:
   - name: auth
   - name: orders
   - name: payments
+  - name: restaurants
   - name: users
 
 paths:
@@ -288,6 +294,45 @@ paths:
           $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/restaurants:
+    get:
+      tags: [restaurants]
+      operationId: searchRestaurants
+      x-roles: [client, courier, admin]
+      summary: Chercher des restaurants par nom
+      description: |
+        Restaurants dont le nom CONTIENT `q`, sans tenir compte de la casse
+        (`piz` trouve « Pizza Napoli »). Les accents comptent (`creperie` ne
+        trouve pas « Crêperie »). `%`, `_` et `\` sont des caractères comme les
+        autres : `q=%` cherche un nom qui contient le signe pour cent, il ne
+        renvoie pas toute la table. 20 résultats au plus, triés par nom ; aucun
+        résultat donne 200 avec une liste vide.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: "Texte cherché dans le nom, 2 à 50 caractères (sinon 400)."
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 50
+            # Aucun caractère de contrôle : un NUL (\u0000) passerait la
+            # validation puis ferait échouer PostgreSQL en 500.
+            pattern: "^[^\\u0000-\\u001F\\u007F]+$"
+      responses:
+        "200":
+          description: Les restaurants trouvés (liste vide si aucun).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestaurantList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -575,6 +620,28 @@ components:
         nextCursor:
           type: [string, "null"]
           description: Curseur de la page suivante, `null` s'il n'y en a pas.
+
+    Restaurant:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+
+    RestaurantList:
+      type: object
+      required: [data]
+      additionalProperties: false
+      properties:
+        data:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Restaurant"
 
     CreateOrderRequest:
       type: object
