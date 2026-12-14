@@ -4,12 +4,10 @@
 // Une règle par describe ; le détail de chaque règle est testé dans son propre fichier.
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { sign } from "hono/jwt";
-import { createApp } from "../src/app";
-import { parseJwtSecret } from "../src/auth";
 import { issuePartner, revokePartner } from "../src/partners";
 import {
-  type Call,
   client,
   createOrder,
   dbFingerprint,
@@ -28,6 +26,39 @@ let w: World;
 const now = () => Math.floor(Date.now() / 1000);
 const b64url = (value: object) =>
   Buffer.from(JSON.stringify(value)).toString("base64url");
+
+const API_DIR = join(import.meta.dir, "..");
+
+/** Environnement de la vraie API : la base de test, jamais celle de .env. */
+const apiEnv = (port: number) => ({
+  DATABASE_URL: process.env.TEST_DATABASE_URL as string,
+  PORT: String(port),
+  RATE_LIMIT_CAPACITY: "100000",
+});
+
+/** Lance src/index.ts sur un port libre et attend qu'il réponde. */
+async function startRealApi(env: Record<string, string>) {
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+  const port = Number(probe.port);
+  probe.stop(true);
+  const proc = Bun.spawn([process.execPath, "src/index.ts"], {
+    cwd: API_DIR,
+    env: { PATH: process.env.PATH ?? "", ...apiEnv(port), ...env },
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  const base = `http://localhost:${port}`;
+  for (let i = 0; i < 50; i++) {
+    try {
+      await fetch(`${base}/v1/orders`);
+      return { proc, base };
+    } catch {
+      await Bun.sleep(100);
+    }
+  }
+  proc.kill();
+  throw new Error("la vraie API n'a pas démarré en 5 s");
+}
 
 /** Rejoue l'attaque et exige que la base n'ait pas bougé d'un octet. */
 async function refused<T>(attack: () => Promise<T>): Promise<T> {
@@ -74,7 +105,7 @@ describe("règle 1 : l'identité se vérifie, le rôle ne se choisit pas (étape
   });
 
   test("deviner si un compte existe : même 401, même corps, compte connu ou non", async () => {
-    await call("/v1/users", {
+    const signUp = await call("/v1/users", {
       token: null,
       json: {
         email: "connue@example.test",
@@ -83,6 +114,8 @@ describe("règle 1 : l'identité se vérifie, le rôle ne se choisit pas (étape
         phone: "+33600000002",
       },
     });
+    // Sans ce compte, l'attaque viserait un inconnu et ne prouverait rien.
+    expect(signUp.status).toBe(201);
     const [known, unknown] = await refused(() =>
       Promise.all([
         call("/v1/tokens", {
@@ -163,7 +196,7 @@ describe("règle 3 : chacun ses données (étape 4)", () => {
 });
 
 describe("règle 4 : refus par défaut, chaque route dit à qui elle s'ouvre (étape 5)", () => {
-  test("un client appelle la route admin, puis se déclare livreur : 403", async () => {
+  test("un client appelle la route admin, puis tente de passer une commande à « livrée » : 403", async () => {
     const order = await createOrder(call, w);
     await sql`UPDATE orders SET status = 'paid' WHERE id = ${order.body.id}`;
     const [admin, deliver] = await refused(() =>
@@ -184,7 +217,7 @@ describe("règle 4 : refus par défaut, chaque route dit à qui elle s'ouvre (é
 describe("règle 5 : limiter les essais de mot de passe (étape 6)", () => {
   test("6 mots de passe en série : 429 avec Retry-After, même le bon est refusé", async () => {
     const own = client(makeApp());
-    await own("/v1/users", {
+    const signUp = await own("/v1/users", {
       token: null,
       json: {
         email: "cible@example.test",
@@ -193,6 +226,8 @@ describe("règle 5 : limiter les essais de mot de passe (étape 6)", () => {
         phone: "+33600000003",
       },
     });
+    // Sans ce compte, l'attaque viserait un inconnu et ne prouverait rien.
+    expect(signUp.status).toBe(201);
     const tryPassword = (password: string) =>
       own("/v1/tokens", {
         token: null,
@@ -270,51 +305,68 @@ describe("règle 7 : une requête SQL ne se construit jamais avec du texte reçu
 });
 
 describe("règle 8 : aucun secret dans le code (étape 9)", () => {
-  test("un jeton signé avec une clé trouvée dans le dépôt n'ouvre pas une API configurée par .env", async () => {
-    // L'API telle qu'en production : clé aléatoire venue de l'environnement.
+  // Les clés connues du dépôt : celles des tests et des preuves (relevées par la
+  // preuve de l'étape 9), l'ancien mot de passe de la base, plus deux classiques.
+  // Liste tenue à la main : une clé ajoutée au dépôt demain n'y sera pas d'office.
+  const keysInRepo = [
+    TEST_AUTH.secret,
+    "cle-de-l-autre-poste-0123456789abcdef",
+    "une-autre-cle-que-celle-du-serveur-0123456789",
+    "valeur-a-taire",
+    "fabrique",
+    "fabrique-pour-le-temoin",
+    "ci_only_not_a_secret",
+    "miamzy_dev",
+    "changeme",
+    "secret",
+  ];
+
+  test("la vraie API (src/index.ts), clé venue de l'environnement : un jeton signé avec une clé du dépôt est refusé", async () => {
+    // Le vrai point d'entrée, comme en production : une clé de repli écrite dans
+    // index.ts (`process.env.JWT_SECRET ?? "…"`) serait donc bien rejouée ici.
     const realKey = crypto.getRandomValues(new Uint8Array(32)).toHex();
-    const api: Call = client(
-      createApp(sql, {
-        auth: { secret: realKey, ttlSeconds: 900 },
-        rateLimit: {
-          capacity: 100_000,
-          refillPerSec: 100_000,
-          trustProxy: true,
-        },
-      }),
-    );
-    // Toutes les clés qu'un lecteur du dépôt peut trouver.
-    const keysInRepo = [
-      TEST_AUTH.secret,
-      "miamzy_dev",
-      "ci_only_not_a_secret",
-      "secret",
-      "changeme",
-    ];
-    for (const key of keysInRepo) {
-      const forged = await sign(
-        { sub: w.userId, role: "admin", iat: now(), exp: now() + 600 },
-        key,
+    const api = await startRealApi({ JWT_SECRET: realKey });
+    try {
+      for (const key of keysInRepo) {
+        const forged = await sign(
+          { sub: w.userId, role: "admin", iat: now(), exp: now() + 600 },
+          key,
+          "HS256",
+        );
+        const res = await refused(() =>
+          fetch(`${api.base}/v1/admin/orders`, {
+            headers: { authorization: `Bearer ${forged}` },
+          }),
+        );
+        expect(res.status).toBe(401);
+      }
+      // Témoin : la vraie clé, elle, ouvre la route.
+      const real = await sign(
+        { sub: w.userId, role: "client", iat: now(), exp: now() + 600 },
+        realKey,
         "HS256",
       );
-      const res = await refused(() =>
-        api("/v1/admin/orders", { token: forged }),
-      );
-      expect(res.status).toBe(401);
+      const ok = await fetch(`${api.base}/v1/orders`, {
+        headers: { authorization: `Bearer ${real}` },
+      });
+      expect(ok.status).toBe(200);
+    } finally {
+      api.proc.kill();
+      await api.proc.exited;
     }
-    // Témoin : la vraie clé, elle, ouvre la route.
-    const real = await sign(
-      { sub: w.userId, role: "client", iat: now(), exp: now() + 600 },
-      realKey,
-      "HS256",
-    );
-    expect((await api("/v1/orders", { token: real })).status).toBe(200);
-  });
+  }, 15_000);
 
-  test("une clé de signature courte ou absente : l'API refuse de démarrer", () => {
-    expect(() => parseJwtSecret(undefined)).toThrow("JWT_SECRET manquant");
-    expect(() => parseJwtSecret("secret")).toThrow("JWT_SECRET trop courte");
-    expect(parseJwtSecret("a".repeat(32))).toHaveLength(32);
+  test("la vraie API sans clé, ou avec une clé courte : elle refuse de démarrer", () => {
+    // Avec une clé de repli dans le code, elle démarrerait : tuée au bout de 3 s,
+    // son code de sortie ne vaudrait pas 1.
+    for (const env of [{}, { JWT_SECRET: "secret" }]) {
+      const run = Bun.spawnSync([process.execPath, "src/index.ts"], {
+        cwd: API_DIR,
+        env: { PATH: process.env.PATH ?? "", ...apiEnv(0), ...env },
+        timeout: 3000,
+      });
+      expect(run.exitCode).toBe(1);
+    }
   });
 });
 
