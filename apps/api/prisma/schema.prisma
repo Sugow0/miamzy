@@ -171,11 +171,14 @@ model Partner {
 // d'administration. `redirect_uri` est la SEULE adresse de retour acceptée, comparée
 // au caractère près. Le secret n'est gardé que haché (Argon2id, comme un mot de passe).
 model OauthClient {
-  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  id          String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
   name        String
-  redirectUri String   @map("redirect_uri")
-  secretHash  String   @map("secret_hash")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  redirectUri String    @map("redirect_uri")
+  secretHash  String    @map("secret_hash")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  // Application désactivée par `oauth:revoke` (revue de la PR #27, D42) :
+  // page, échange et jetons refusés. La ligne reste, pour l'historique.
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
 
   grants OauthGrant[]
 
