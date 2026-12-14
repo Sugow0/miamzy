@@ -920,4 +920,10 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 **Limites :** `courierId` n'a pas de route d'affectation : il n'est posé que par le seed. Les montants ne sont pas recalculés si une règle de remise change après coup (voulu : la commande garde le prix convenu).
 
-**Preuve de l'étape 7** : voir ci-dessous, après la capture.
+**Preuve de l'étape 7** (`preuves/bloc2/etape-7/`, base de démo, les quatre requêtes de l'énoncé avec l'état de la base avant et après chacune) :
+- A. `client1` envoie `{"firstName": "Pirate", "role": "admin"}` sur son profil → 422 `role` « champ inconnu » ; en base : « client, prénom Hugo » avant et après.
+- B. Une quantité `-3` → 422 `items.0.quantity` « doit être supérieur ou égal à 1 » ; nombre de commandes inchangé.
+- C. Une commande avec `"price": 0, "totalCents": 0` → 422 sur les deux champs, nombre de commandes inchangé ; C2, la même sans ces champs → 201, total 1 480 centimes = 2 × 740, le prix du plat en base.
+- D. Le livreur de la commande envoie `"status": "teleported"` → 422 « valeur autorisée : delivered » ; statut `paid` avant et après.
+
+**Limite de la preuve :** C2 crée une vraie commande dans la base de démo à chaque exécution du script (une par exécution).
