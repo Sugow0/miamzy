@@ -42,6 +42,29 @@ export function parseTtlSeconds(value: string | undefined): number {
   return ttl;
 }
 
+/** Longueur minimale de la clé de signature : 32 caractères (bloc 2, étape 9, D35). */
+export const MIN_SECRET_LENGTH = 32;
+
+/**
+ * Lit JWT_SECRET : absente ou de moins de 32 caractères, elle lève une erreur et
+ * l'API ne démarre pas. Une clé courte se devine hors ligne, par essais, à partir
+ * d'un seul jeton intercepté. La longueur ne prouve pas l'aléa : `bun run setup:env` génère
+ * une clé de 32 octets aléatoires (64 caractères hexadécimaux). Extrait pour être testé.
+ */
+export function parseJwtSecret(value: string | undefined): string {
+  if (!value) {
+    throw new Error(
+      "JWT_SECRET manquant (voir .env.example, ou bun run setup:env).",
+    );
+  }
+  if (value.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `JWT_SECRET trop courte : ${MIN_SECRET_LENGTH} caractères aléatoires au moins (bun run setup:env).`,
+    );
+  }
+  return value;
+}
+
 export const unauthenticated = () =>
   new ApiError(
     401,
