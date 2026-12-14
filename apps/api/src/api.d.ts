@@ -210,7 +210,7 @@ export interface components {
          */
         Timestamp: string;
         /**
-         * @description `pending` (créée), `paid` (payée), `delivered` (livrée, ajouté en 2.1.0).
+         * @description `pending` (créée), `paid` (payée), `delivered` (livrée, ajouté avant publication de la 2.0.0).
          * @enum {string}
          */
         OrderStatus: "pending" | "paid" | "delivered";
