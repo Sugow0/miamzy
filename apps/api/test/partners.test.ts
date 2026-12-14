@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { decode } from "hono/jwt";
+import { decode, sign } from "hono/jwt";
 import { PARTNER_TTL_SECONDS } from "../src/auth";
+import { checkScopes } from "../src/contract";
 import { issuePartner } from "../src/partners";
 import {
   client,
@@ -132,5 +133,216 @@ describe("ce que dit le jeton partenaire (D37)", () => {
     expect(res.status).toBe(201);
     const other = await makeUser("client");
     expect((await call("/v1/orders", { token: other.token })).status).toBe(200);
+  });
+});
+
+/** Un jeton signé avec la clé des tests, au contenu choisi par le test. */
+const signed = (payload: Record<string, unknown>) => {
+  const now = Math.floor(Date.now() / 1000);
+  return sign(
+    { iat: now, exp: now + 600, ...payload },
+    TEST_AUTH.secret,
+    "HS256",
+  );
+};
+
+/** Réécrit le contenu d'un jeton en gardant sa signature d'origine. */
+const tamper = (token: string, change: Record<string, unknown>) => {
+  const [header, payload, signature] = token.split(".");
+  const content = JSON.parse(
+    Buffer.from(payload as string, "base64url").toString(),
+  );
+  const forged = Buffer.from(
+    JSON.stringify({ ...content, ...change }),
+  ).toString("base64url");
+  return `${header}.${forged}.${signature}`;
+};
+
+describe("lire les commandes de son restaurant (D38)", () => {
+  let bob: Awaited<ReturnType<typeof makeUser>>;
+  let courier: Awaited<ReturnType<typeof makeUser>>;
+  let otherRestaurantId: string;
+  let ownOrderIds: string[];
+  let otherOrderId: string;
+
+  beforeEach(async () => {
+    bob = await makeUser("client", "Bob");
+    courier = await makeUser("courier", "Karim");
+    ownOrderIds = [
+      (await createOrder(call, w)).body.id,
+      (await createOrder(call, w)).body.id,
+      (await createOrder(call, w, { token: bob.token })).body.id,
+    ];
+    await sql`UPDATE orders SET status = 'paid', courier_id = ${courier.id} WHERE id = ${ownOrderIds[0]}`;
+    const [restaurant] =
+      await sql`INSERT INTO restaurants (name) VALUES ('Ailleurs') RETURNING id`;
+    otherRestaurantId = restaurant.id;
+    const [dish] = await sql`
+      INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (${otherRestaurantId}, 'Plat C', 800) RETURNING id`;
+    otherOrderId = (
+      await call("/v1/orders", {
+        token: bob.token,
+        json: {
+          restaurantId: otherRestaurantId,
+          items: [{ dishId: dish.id, quantity: 1 }],
+        },
+      })
+    ).body.id;
+  });
+
+  test("les commandes de son restaurant : 200, toutes et seulement elles", async () => {
+    const { token } = await issue(w.restaurantId);
+    const res = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+      token,
+    });
+    expect(res.status).toBe(200);
+    const ids = res.body.data.map((o: { id: string }) => o.id);
+    expect(new Set(ids)).toEqual(new Set(ownOrderIds));
+    expect(ids).not.toContain(otherOrderId);
+    expect(res.body.nextCursor).toBeNull();
+  });
+
+  test("ni client ni livreur dans la réponse : clés exactes, aucun de leurs identifiants (avec témoin positif)", async () => {
+    const { token } = await issue(w.restaurantId);
+    const res = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+      token,
+    });
+    for (const order of res.body.data) {
+      expect(Object.keys(order).sort()).toEqual([
+        "createdAt",
+        "currency",
+        "discountCents",
+        "id",
+        "items",
+        "status",
+        "totalCents",
+      ]);
+    }
+    const found = (text: string, values: string[]) =>
+      values.filter((v) => text.includes(v));
+    // Détecteur : aucun identifiant de client ni de livreur, sous aucune clé.
+    expect(found(res.text, [w.userId, bob.id, courier.id])).toEqual([]);
+    // Témoin positif : le même détecteur trouve les identifiants présents
+    // (les commandes ici, le client dans la liste du client), il n'est pas muet.
+    expect(found(res.text, ownOrderIds)).toEqual(ownOrderIds);
+    const mine = await call("/v1/orders");
+    expect(found(mine.text, [w.userId])).toEqual([w.userId]);
+  });
+
+  test("les commandes d'un autre restaurant : 404, même corps qu'un restaurant inexistant", async () => {
+    const { token } = await issue(w.restaurantId);
+    const other = await call(`/v1/restaurants/${otherRestaurantId}/orders`, {
+      token,
+    });
+    const unknown = await call(
+      "/v1/restaurants/01900000-0000-7000-8000-000000000000/orders",
+      { token },
+    );
+    expect(other.status).toBe(404);
+    expect(other.body.error.code).toBe("RESTAURANT_NOT_FOUND");
+    expect(other.text).toBe(unknown.text);
+    expect(other.text).not.toContain(otherOrderId);
+  });
+
+  test("même pagination que GET /v1/orders : limite, curseur, plafond à 100", async () => {
+    const { token } = await issue(w.restaurantId);
+    const url = `/v1/restaurants/${w.restaurantId}/orders`;
+    const first = await call(`${url}?limit=2`, { token });
+    expect(first.body.data).toHaveLength(2);
+    expect(first.body.nextCursor).toEqual(expect.any(String));
+    const second = await call(
+      `${url}?limit=2&cursor=${first.body.nextCursor}`,
+      {
+        token,
+      },
+    );
+    expect(second.body.data).toHaveLength(1);
+    expect(second.body.nextCursor).toBeNull();
+    const all = [...first.body.data, ...second.body.data].map(
+      (o: { id: string }) => o.id,
+    );
+    expect(new Set(all)).toEqual(new Set(ownOrderIds));
+    expect((await call(`${url}?limit=101`, { token })).status).toBe(400);
+  });
+
+  test("un compte (client, livreur, admin) sur la route partenaire : 403, sans donnée", async () => {
+    const admin = await makeUser("admin");
+    for (const token of [undefined, courier.token, admin.token]) {
+      const res = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+        token,
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.error.message).toBe("Action réservée au rôle : partner.");
+      expect(res.body.data).toBeUndefined();
+    }
+  });
+});
+
+describe("la portée est vérifiée dans operation() (D38)", () => {
+  test("un jeton partenaire sans portée, sur l'opération qui en exige une : 403", async () => {
+    const { partnerId } = await issue(w.restaurantId);
+    const token = await signed({
+      sub: partnerId,
+      role: "partner",
+      restaurantId: w.restaurantId,
+    });
+    const res = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+      token,
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("FORBIDDEN");
+    expect(res.body.error.message).toBe(
+      "Action réservée aux jetons de portée : orders:read.",
+    );
+  });
+
+  test("un jeton qui porte une portée n'atteint que les opérations qui la déclarent : 403 ailleurs, même pour un rôle client", async () => {
+    const limited = await signed({
+      sub: w.userId,
+      role: "client",
+      scope: "orders:read",
+    });
+    const created = await createOrder(call, w, { token: limited });
+    expect(created.status).toBe(403);
+    expect(created.body.error.message).toBe(
+      "Ce jeton a une portée limitée qui ne couvre pas cette action.",
+    );
+    expect(await count("orders")).toBe(0);
+    expect((await call("/v1/orders", { token: limited })).status).toBe(403);
+    // Témoin : le même contenu sans portée ouvre ces deux routes.
+    const full = await signed({ sub: w.userId, role: "client" });
+    expect((await createOrder(call, w, { token: full })).status).toBe(201);
+    expect((await call("/v1/orders", { token: full })).status).toBe(200);
+  });
+
+  test("jeton partenaire falsifié (restaurant ou portée réécrits sans re-signer) : 401", async () => {
+    const { token } = await issue(w.restaurantId);
+    const [other] =
+      await sql`INSERT INTO restaurants (name) VALUES ('Ailleurs') RETURNING id`;
+    const otherRestaurant = tamper(token, { restaurantId: other.id });
+    const widerScope = tamper(token, { scope: "orders:write" });
+    const res1 = await call(`/v1/restaurants/${other.id}/orders`, {
+      token: otherRestaurant,
+    });
+    const res2 = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+      token: widerScope,
+    });
+    for (const res of [res1, res2]) {
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe("UNAUTHENTICATED");
+    }
+    // Témoin : le jeton d'origine, lui, est accepté.
+    const ok = await call(`/v1/restaurants/${w.restaurantId}/orders`, {
+      token,
+    });
+    expect(ok.status).toBe(200);
+  });
+
+  test("x-scopes mal écrit dans le contrat : refus au démarrage", () => {
+    expect(checkScopes("op", ["orders:read"])).toEqual(["orders:read"]);
+    expect(checkScopes("op", undefined)).toEqual([]);
+    expect(() => checkScopes("op", ["order:read"])).toThrow("x-scopes");
+    expect(() => checkScopes("op", "orders:read")).toThrow("x-scopes");
+    expect(() => checkScopes("op", [])).toThrow("x-scopes");
   });
 });

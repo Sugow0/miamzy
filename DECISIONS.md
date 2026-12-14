@@ -870,3 +870,44 @@ Aucun nom de partenaire ni donnée personnelle dans le jeton : il est lisible sa
 - Le jeton n'est affiché qu'une fois et n'est stocké nulle part : s'il est perdu, on en émet un autre (nouvelle ligne) et on révoque l'ancien.
 - Un partenaire = un restaurant. Une application qui sert dix restaurants reçoit dix jetons.
 - 30 jours restent longs si la relecture de la ligne (D39) venait à être retirée : c'est la seule chose qui rend cette durée acceptable, et elle est testée.
+
+## D38 – Où le droit du partenaire est vérifié (bloc 2, étape 10)
+**Question de l'énoncé : où vérifiez-vous ce droit ?**
+
+**Choix (groupe) :** **dans le contrat, appliqué à un seul endroit du code**, exactement comme les rôles (D25).
+- L'opération partenaire déclare sa portée dans le contrat (2.5.0) : `GET /v1/restaurants/{id}/orders` (`listRestaurantOrders`) a `x-roles: [partner]` **et** `x-scopes: ["orders:read"]`.
+- `operation()` (`src/http.ts`), passage obligé de toute route privée, contrôle le rôle **puis** la portée, avant les paramètres, le corps et la base. La règle des portées va dans les deux sens (`scopeAllows`) :
+  1. une opération qui déclare `x-scopes` exige un jeton qui porte l'une d'elles ;
+  2. un jeton qui porte une portée n'atteint **que** les opérations qui la déclarent.
+  Sinon : **403 `FORBIDDEN`** (« Action réservée aux jetons de portée : orders:read. » ou « Ce jeton a une portée limitée qui ne couvre pas cette action. »). Un jeton de compte n'a pas de portée : rien ne change pour lui.
+- **`x-scopes` est validé au chargement du contrat** (`checkScopes`, comme `checkRoles`) : une liste non vide de portées connues. Une faute de frappe (`order:read`), une valeur seule ou une liste vide empêchent l'API de démarrer.
+- **Le restaurant vient du jeton** (D22) : la requête SQL filtre `restaurant_id = <restaurantId du jeton>`. L'`{id}` de l'URL doit être ce restaurant ; un autre donne **404 `RESTAURANT_NOT_FOUND`**, le même corps qu'un restaurant qui n'existe pas (D24 : on ne confirme pas son existence). La pagination est celle de `GET /v1/orders` (`orderPage`, même curseur, 100 au plus).
+- **Minimisation des données (RGPD)** : la réponse utilise un nouveau schéma `PartnerOrder` (`id`, `status`, `items`, `totalCents`, `discountCents`, `currency`, `createdAt`), sans `userId` ni `courierId`. Une application de statistiques n'a pas besoin de savoir qui commande ni qui livre. Liste blanche dans `toPartnerOrder` et `additionalProperties: false` dans le contrat. `discountCents` y est toujours présent (0 sans code) : nouveau schéma, aucune ancienne application à ménager (D11).
+
+**Deux barrières indépendantes contre « créer ou payer » :** `createOrder` et `payOrder` n'ont pas `partner` dans `x-roles` (barrière 1, le rôle), et ne déclarent pas `orders:read` (barrière 2, la portée). Chacune suffit seule : les sabotages ci-dessous retirent l'une, puis l'autre.
+
+**Contrat 2.5.0, additif :** une route, deux schémas, une extension, une erreur 401 (D39). Le 403 est ajouté aux réponses de `GET /v1/orders`, `GET /v1/orders/{id}` et `GET /v1/users/{id}`, qui ne le déclaraient pas parce que tous les rôles y avaient accès : sans cela, le 403 reçu par un partenaire devenait une 500 `CONTRACT_VIOLATION` du garde-fou. Une nouvelle erreur déclarée n'atteint que du code qui utilise un jeton partenaire.
+
+**Parce que :**
+- Même raison qu'en D25 : un contrôle écrit dans chaque handler s'oublie à la première route copiée ; dans `operation()`, le handler ne s'exécute pas sans lui.
+- La règle « un jeton limité n'atteint que ce qui déclare sa portée » ferme par défaut : une route ajoutée demain sans `x-scopes` reste fermée au partenaire, même si quelqu'un ajoute `partner` à ses rôles.
+- 403 et non 404 sur les routes refusées : elles sont dans le contrat public (D24, D25). 404 sur le restaurant d'un autre : c'est une ressource, son existence ne se confirme pas.
+
+**Écarté :**
+- **Commandes complètes avec `userId`** (réutiliser le schéma `Order`) : moins de contrat à écrire, mais l'identifiant du client permet de suivre les habitudes d'une personne d'un restaurant à l'autre, sans utilité pour des statistiques.
+- Un middleware par préfixe (`/v1/restaurants/*` réservé aux partenaires) : rejeté en D25 pour la même raison, la règle dépendrait du nom du chemin.
+- Lire le restaurant dans l'URL et le comparer au jeton en 403 : le 403 révélerait que le restaurant existe.
+
+**Vérifié** (`test/partners.test.ts`, sections « lire les commandes de son restaurant » et « la portée est vérifiée dans operation() », 9 tests ; 14 dans le fichier à ce stade) : son restaurant → 200, ses 3 commandes et aucune de l'autre restaurant ; clés exactes de chaque commande, et aucun identifiant de client ni de livreur dans la réponse, avec témoin positif (le même détecteur trouve les 3 ids de commande dans cette réponse, et l'id du client dans sa propre liste) ; autre restaurant → 404 au corps identique à celui d'un restaurant inexistant ; pagination (2 + 1, curseur, `limit=101` → 400) ; client, livreur, admin sur la route partenaire → 403 « réservée au rôle : partner » ; jeton `partner` sans portée → 403 ; jeton `client` portant `orders:read` → 403 sur `POST /v1/orders` (0 commande) et `GET /v1/orders`, témoin : le même contenu sans portée → 201 et 200 ; restaurant ou portée réécrits sans re-signer → 401, témoin : le jeton d'origine → 200 ; `x-scopes` mal écrit (`order:read`, valeur seule, liste vide) → refus au démarrage.
+
+**Sabotages** (sur une copie de sauvegarde, restaurée et comparée octet pour octet ensuite) :
+- **Contrôle de la portée retiré** (`scopeAllows` dans `operation()`) : 2 rouges sur 131, exactement « un jeton partenaire sans portée… » et « un jeton qui porte une portée n'atteint que… ». Les tests « créer ou payer : 403 » et « aucune autre route existante : 403 » restent verts : la barrière du rôle tient seule.
+- **Contrôle du rôle retiré** : 7 rouges, les 6 tests de rôles de l'étape 5 et « un compte sur la route partenaire : 403 » (le client y reçoit encore 403, mais par la portée, avec un autre message). Les tests « créer ou payer » et « aucune autre route » **restent verts** : la barrière de la portée tient seule.
+- **Restaurant lu dans l'URL au lieu du jeton** (comparaison retirée, `restaurant_id = {id}`) : 1 rouge, exactement « les commandes d'un autre restaurant : 404 ».
+- **Commande complète renvoyée au partenaire** (`...order` dans `toPartnerOrder`) : 3 rouges avec le garde-fou du contrat (il transforme la fuite en 500, D12) ; avec `VALIDATE_RESPONSES=false`, 1 rouge, exactement le détecteur « ni client ni livreur dans la réponse ».
+
+**Limites assumées :**
+- `orderPage` est réutilisée telle quelle : sa requête lit `user_id` en mémoire, seule la liste blanche de `toPartnerOrder` l'empêche de sortir (avec le contrat et le test). La barrière « la donnée n'est même pas lue » de D9 n'est pas tenue ici ; une requête propre au partenaire la rétablirait, au prix d'une seconde requête de pagination à maintenir.
+- Pas d'index `(restaurant_id, id DESC)` : la liste d'un restaurant s'appuie sur l'index `restaurant_id` ou sur la clé primaire. Suffisant à 250 commandes par restaurant, non mesuré (pas d'`EXPLAIN` dans cette étape).
+- `x-scopes` est une extension maison, comme `x-roles` : les outils OpenAPI standards l'affichent sans la comprendre.
+- Un `?userId=` ou autre paramètre inconnu est ignoré en silence (D22), ici aussi.

@@ -11,6 +11,7 @@ import {
 } from "./rate-limit";
 import { adminRoutes } from "./routes/admin";
 import { ordersRoutes } from "./routes/orders";
+import { partnerOrdersRoutes } from "./routes/partner-orders";
 import { paymentsRoutes } from "./routes/payments";
 import { tokensRoutes } from "./routes/tokens";
 import { usersRoutes } from "./routes/users";
@@ -50,6 +51,7 @@ export function createApp(sql: SQL, options: AppOptions) {
   app.route("/v1/orders", paymentsRoutes(sql));
   app.route("/v1/users", usersRoutes(sql));
   app.route("/v1/admin", adminRoutes(sql));
+  app.route("/v1/restaurants", partnerOrdersRoutes(sql));
   app.route(
     "/v1/tokens",
     tokensRoutes(
