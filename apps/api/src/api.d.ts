@@ -120,6 +120,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/restaurants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chercher des restaurants par nom
+         * @description Restaurants dont le nom CONTIENT `q`, sans tenir compte de la casse
+         *     (`piz` trouve « Pizza Napoli »). Les accents comptent (`creperie` ne
+         *     trouve pas « Crêperie »). `%`, `_` et `\` sont des caractères comme les
+         *     autres : `q=%%` cherche un nom qui contient deux signes pour cent, il ne
+         *     renvoie pas toute la table. 20 résultats au plus, triés par nom ; aucun
+         *     résultat donne 200 avec une liste vide.
+         */
+        get: operations["searchRestaurants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tokens": {
         parameters: {
             query?: never;
@@ -222,7 +247,15 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Modifier son profil
+         * @description Son propre profil seulement, admin compris : le profil d'un autre donne
+         *     404 `USER_NOT_FOUND`, comme un compte inexistant. Seuls `firstName` et
+         *     `phone` se modifient ici ; tout autre champ (`role`, `email`,
+         *     `password`, `id`…) est refusé en 422 et rien n'est modifié. Au moins un
+         *     champ est requis.
+         */
+        patch: operations["updateUser"];
         trace?: never;
     };
 }
@@ -294,12 +327,21 @@ export interface components {
             /** @description Curseur de la page suivante, `null` s'il n'y en a pas. */
             nextCursor: string | null;
         };
+        Restaurant: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        RestaurantList: {
+            data: components["schemas"]["Restaurant"][];
+        };
         /** @description Le client de la commande est celui du jeton (2.0.0) : aucun champ `userId`, un `userId` envoyé est refusé en 422. */
         CreateOrderRequest: {
             /** Format: uuid */
             restaurantId: string;
             /** @description Code promo, optionnel (ajouté en 1.1.0). Une requête sans ce champ se comporte exactement comme en 1.0.0. */
             promoCode?: string;
+            /** @description 50 lignes au plus (2.3.0), un plat différent par ligne. */
             items: {
                 /** Format: uuid */
                 dishId: string;
@@ -355,10 +397,17 @@ export interface components {
             email: string;
             /** @description 12 caractères au minimum, sans règle de composition (NIST 800-63B). 128 au maximum : un mot de passe géant ferait tourner Argon2 longtemps. */
             password: string;
-            firstName: string;
-            /** @description Numéro au format international E.164 (ex. `+33611223344`). */
-            phone: string;
+            firstName: components["schemas"]["FirstName"];
+            phone: components["schemas"]["Phone"];
         };
+        /** @description Les seuls champs qu'un utilisateur modifie lui-même. Le rôle, l'e-mail, le mot de passe, l'id et la date de création n'y sont pas : envoyés, ils sont refusés en 422. */
+        UpdateUserRequest: {
+            firstName?: components["schemas"]["FirstName"];
+            phone?: components["schemas"]["Phone"];
+        };
+        FirstName: string;
+        /** @description Numéro au format international E.164 (ex. `+33611223344`). */
+        Phone: string;
         ErrorDetail: {
             /** @description Champ ou paramètre en cause (ex. `items`, `limit`). */
             field: string;
@@ -717,6 +766,32 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
+    searchRestaurants: {
+        parameters: {
+            query: {
+                /** @description Texte cherché dans le nom, 2 à 50 caractères (sinon 400). */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Les restaurants trouvés (liste vide si aucun). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestaurantList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
     createToken: {
         parameters: {
             query?: never;
@@ -884,6 +959,38 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    updateUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Le profil modifié. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
         };
     };

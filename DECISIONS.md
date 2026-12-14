@@ -833,6 +833,201 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 
 **Preuve de l'étape 6** (`preuves/bloc2/etape-6/`, API redémarrée juste avant pour partir de compteurs vides, journal capturé dans un fichier) : sur un compte de preuve au mot de passe jetable, 6 appels avec un mauvais mot de passe → 5 × 401 `INVALID_CREDENTIALS`, puis 429 `LOGIN_LOCKED` avec `Retry-After: 900` ; le **bon** mot de passe juste après → 429. Le journal du serveur contient exactement 5 lignes `[connexion] échec` (le 6e appel est refusé avant toute vérification), la 5e marquée « compte bloqué » ; 0 ligne contient un mot de passe tenté ou l'e-mail tapé, alors que la même recherche dans le script qui les envoie trouve 5 lignes (témoin positif). **Limite :** la preuve montre le blocage par compte ; le blocage par IP (pulvérisation sur 20 comptes) est prouvé par les tests, pas par une capture. **Erreurs corrigées pendant la capture :** une apostrophe dans `${LOG:?… l'API}` cassait la syntaxe du script ; le témoin cherchait dans `$0` après un `cd` et affichait un nombre vide, il utilise maintenant le chemin absolu du script.
 
+## D30 – Les champs que le client peut envoyer, route par route (bloc 2, étape 7)
+**Question de l'énoncé : pour chaque route d'écriture, quels champs le client peut-il envoyer ?**
+
+**Choix :** une **liste blanche par route**, écrite dans le contrat : chaque corps de requête est en `additionalProperties: false`. Tout champ hors liste est refusé en **422** `VALIDATION_FAILED`, avec le nom du champ et « champ inconnu », et rien n'est créé ni modifié (choix du groupe : refuser plutôt qu'ignorer en silence).
+
+| Route d'écriture | Champs acceptés | Exemples refusés en 422 |
+|---|---|---|
+| `POST /v1/users` (inscription) | `email`, `password`, `firstName`, `phone` | `role`, `id`, `createdAt` |
+| `PATCH /v1/users/{id}` (nouvelle, 2.3.0) | `firstName`, `phone` (au moins un) | `role`, `email`, `password`, `id`, `createdAt` |
+| `POST /v1/tokens` (connexion) | `email`, `password` | `role`, `expiresIn` |
+| `POST /v1/orders` | `restaurantId`, `items[].dishId`, `items[].quantity`, `promoCode` (optionnel) | `userId`, `price`, `totalCents`, `discountCents`, `status`, `items[].unitPriceCents` |
+| `PATCH /v1/orders/{id}` (livreur) | `status` | `courierId`, `totalCents` |
+| `POST /v1/orders/{id}/payments` | `method` (+ en-tête `Idempotency-Key`) | `amountCents`, `currency`, `status` |
+
+**Modifier son profil :** la route manquait ; l'énoncé la teste avec `"role": "admin"`. `PATCH /v1/users/{id}`, même chemin que la lecture : son propre profil seulement, **admin compris** (un autre id → 404, comme D24). Seuls le prénom et le téléphone : changer d'e-mail ou de mot de passe demande une vérification (lien envoyé, ancien mot de passe), hors du périmètre de l'étape. Une seule instruction SQL, `UPDATE … WHERE id = $id AND id = $moi` : la ligne modifiée est toujours celle du jeton.
+
+**Parce que :**
+- **Deux barrières indépendantes.** Le contrat refuse le champ avant le handler, et le handler ne lit que les champs qu'il attend : pas de `{ ...body }` envoyé à la base (c'est la faille du cas 6, `insert({ ...req.body })`). Un oubli dans l'une ne suffit pas à ouvrir la faille (voir le sabotage A).
+- **Refuser plutôt qu'ignorer :** le client apprend que son champ n'existe pas. Un champ ignoré en silence cache aussi une faute de frappe (`promocode` au lieu de `promoCode` : commande passée sans la remise, sans erreur).
+- Le contrat le disait déjà pour toutes les routes du TP 1 (astuce de l'énoncé) : l'étape ajoute la route manquante et vérifie chaque liste.
+
+**Écarté :**
+- **Ignorer les champs inconnus** (`removeAdditional` d'Ajv) : la commande serait créée au prix du serveur (201), ce qui colle mot pour mot à « le prix envoyé est ignoré », mais les fautes de frappe passeraient sans erreur.
+- **Une liste noire** (`role`, `price`…) : le prochain champ sensible ajouté en base serait ouvert tant qu'on n'y pense pas.
+- **`PATCH /v1/users/me`** : rien à viser chez un autre, mais un chemin différent de la lecture ; le filtre sur le jeton donne la même garantie.
+
+**Vérifié** (`test/fields.test.ts`) : prénom et téléphone modifiés → 200 et la base suit ; un seul champ (prénom, puis téléphone) → lui seul change ; `{"firstName": "Pirate", "role": "admin"}` → 422 sur `role`, rôle **et** prénom inchangés en base ; `email`, `password`, `id`, `createdAt` → 422, ligne inchangée ; `{}` → 422 « au moins 1 champ requis » ; le profil d'un autre, par un client puis par un admin → 404, profil inchangé ; un livreur modifie le sien → 200.
+**Sabotages** (copies de sauvegarde, restaurées) : A, retirer `additionalProperties: false` de `UpdateUserRequest` → exactement les 5 tests « 422 » tombent ; le rôle reste pourtant `client` en base (seconde barrière : le handler ne lit pas `role`). B, retirer `AND id = $moi` de la requête → exactement le test « le profil d'un autre » tombe.
+
+**Limites :** un nouveau champ ajouté au schéma d'une requête est accepté dès qu'il est dans le contrat : la relecture du contrat en PR est le contrôle. Le téléphone n'est pas vérifié (pas de SMS de confirmation), et il ne se relit pas : la réponse est le profil public (`User`), qui ne contient jamais le téléphone (D24 et étape 5 du bloc 1 : e-mail, téléphone et mot de passe ne sortent par aucune route). Une application qui veut afficher le numéro enregistré le garde de son côté.
+
+**Revue de code de la PR #22 (corrections avant fusion, remarques mineures seulement) :** la 2.3.0 se disait « additif » alors que la limite de 50 lignes est une restriction : l'historique le dit maintenant (« additif, sauf une restriction assumée », D31). Le message de `minProperties` ne valait que pour une modification : il devient générique (« au moins 1 champ requis »). Le test « un seul champ » ne vérifiait pas que ce champ changeait : il le vérifie, dans les deux sens. Le téléphone non relu est documenté ci-dessus.
+
+## D31 – Les valeurs permises, champ par champ (bloc 2, étape 7)
+**Question de l'énoncé : pour chaque champ, quelles valeurs sont permises ?**
+
+**Choix :** chaque champ porte ses bornes **dans le contrat** (type exact, format, motif, minimum, maximum, liste de valeurs). Ajv les vérifie avant le handler, sans conversion de type sur les corps (`"2"` n'est pas `2`). Hors bornes : **422** `VALIDATION_FAILED`, avec le champ et ce qu'il faut corriger, en français.
+
+| Champ | Valeurs permises | Exemple refusé |
+|---|---|---|
+| `items[].quantity` | entier de 1 à 99 | `-1`, `0`, `100`, `1.5`, `"2"` |
+| `items` | 1 à **50** lignes (nouveau, 2.3.0), un plat différent par ligne (doublon → 422 `DUPLICATE_DISH`) | `[]`, 51 lignes |
+| `items[].dishId`, `restaurantId` | UUID ; le plat doit exister (422 `DISH_NOT_FOUND`) et appartenir au restaurant (422 `DISH_NOT_IN_RESTAURANT`) | `"1 OR 1=1"` |
+| `promoCode` | `^[A-Z0-9]{3,20}$` | `bienvenue10` |
+| `status` (livreur) | `delivered` seulement ; le passage doit partir de `paid` (sinon 409) | `teleported`, `cancelled` |
+| `method` (paiement) | `card` | `cash`, `CARD` |
+| `firstName` | 1 à 50 caractères, au moins un visible, aucun caractère de contrôle | `""`, `"   "`, 51 caractères, un NUL |
+| `phone` | E.164 : `^\+[1-9][0-9]{6,14}$` | `0611223344` |
+| `email` (inscription, connexion) | format e-mail, 254 caractères au plus, mis en minuscules | `pas-un-email` |
+| `password` | 12 à 128 caractères | 11 caractères |
+
+**La limite de 50 lignes** (choix du groupe) : sans elle, une commande de 100 000 lignes passait le contrat, puis une requête SQL `IN (...)` géante et autant d'insertions. 50 plats différents, chacun jusqu'à 99 exemplaires, couvrent toute commande de repas. C'est la seule **restriction** de la 2.3.0 : une requête jusque-là acceptée est refusée. Assumée, car aucune application n'envoie une telle commande, et le contrat le dit dans son historique.
+
+**Parce que :**
+- Une seule source pour les bornes : le contrat les documente pour le front et les impose au serveur. Pas de `if (quantity < 0)` dispersés, à oublier sur la prochaine route.
+- Les vérifications qui demandent la base (le plat existe, il est de ce restaurant, la transition de statut) restent dans le handler, avec un code d'erreur dédié.
+
+**Écarté :** convertir les types (`coerceTypes`) sur les corps : `"2"` deviendrait `2` et `"abc"` une erreur ailleurs ; un client doit envoyer le bon type (la conversion reste réservée à la query string, toujours du texte).
+
+**Vérifié** (`test/fields.test.ts`) : quantités `-1`, `0`, `100`, `1.5`, `"2"` → 422 sur `items.0.quantity`, aucune commande en base ; 50 lignes → 201 (total 50 × 1 €) ; 51 lignes → 422 « au plus 50 éléments autorisés », aucune commande ; statut `teleported` → 422 « valeur autorisée : delivered », statut resté `paid` ; `cash`, `CARD` → 422 ; code promo en minuscules, restaurant non UUID, liste vide → 422 ; prénom vide, en espaces, trop long, avec NUL, téléphone hors E.164 → 422, profil inchangé.
+**Sabotage** (copie de sauvegarde, restaurée) : retirer `maxItems: 50` du contrat → exactement le test « 50 lignes : acceptée ; 51 lignes : 422 » tombe.
+
+**Limites :** les bornes ne disent rien du sens (un prénom « aaaa » est valide). Un nombre très grand (`1e308`) est refusé par `maximum`, mais un corps JSON de plusieurs mégaoctets est lu avant d'être refusé : aucune limite de taille de corps dans notre code, seulement celle de `Bun.serve` par défaut (`maxRequestBodySize`, 128 Mo d'après la documentation de Bun, non mesuré ici). À resserrer si l'API est exposée.
+
+## D32 – Ce que le serveur calcule et ne reçoit jamais (bloc 2, étape 7)
+**Question de l'énoncé : qu'est-ce qui doit être calculé par le serveur et jamais reçu du client ?**
+
+**Réponse :** tout ce qui touche à **l'identité**, à **l'argent** et à **l'état** d'une ressource. Aucun de ces champs n'existe dans un corps de requête du contrat : envoyé, il est refusé en 422 (D30) ; et le code ne le lit nulle part dans la requête.
+
+| Donnée | D'où elle vient |
+|---|---|
+| `id` (utilisateur, commande, paiement) | PostgreSQL, `uuidv7()` |
+| `createdAt` | PostgreSQL, `now()` |
+| `userId` d'une commande | le jeton (D22) |
+| `role` | `'client'` à l'inscription ; seul un accès direct à la base le change |
+| `status` d'une commande | `pending` à la création, `paid` par le paiement, `delivered` par le livreur (D26) |
+| `courierId` | la base (affectation hors API) |
+| `items[].unitPriceCents`, `name` | la table `dishes`, **au moment de la commande**, copiés dans la ligne |
+| `totalCents`, `discountCents`, `currency` | calculés à partir des prix en base et de la règle du code promo (D11) |
+| `amountCents`, `currency`, `status` d'un paiement | la commande payée |
+| `expiresIn`, `exp` du jeton | la configuration du serveur (D19) |
+
+**Parce que :** un prix ou un rôle reçu du client est une valeur que le client choisit (`"prix": 0`, `"tarif": "agent"`, cas 6). Masquer un champ dans l'application ne protège rien : n'importe qui peut envoyer la requête à la main. Le prix est **copié** dans la commande : un changement de carte ensuite ne change pas une commande déjà passée ni son paiement.
+
+**Vérifié** (`test/fields.test.ts`) : une commande avec `price`, `totalCents`, `discountCents`, `status`, `userId` ou `currency` → 422 « champ inconnu » sur ce champ, aucune commande en base ; `unitPriceCents` dans une ligne → 422 ; une commande normale → total 24,50 € calculé depuis la base, statut `pending`, `userId` du jeton, prix unitaires de la base ; après une baisse des prix du restaurant à 0,01 €, la commande vaut toujours 24,50 € ; un paiement avec `amountCents: 1` → 422, sans lui → montant égal au total de la commande.
+**Sabotage** (copie de sauvegarde, restaurée) : retirer `additionalProperties: false` de `CreateOrderRequest` → exactement 7 tests tombent : les 6 « commande avec … : 422 » et celui de l'étape 4 « userId dans le corps est refusé », qui repose sur la même liste blanche.
+
+**Limites :** `courierId` n'a pas de route d'affectation : il n'est posé que par le seed. Les montants ne sont pas recalculés si une règle de remise change après coup (voulu : la commande garde le prix convenu).
+
+**Preuve de l'étape 7** (`preuves/bloc2/etape-7/`, base de démo, les quatre requêtes de l'énoncé avec l'état de la base avant et après chacune) :
+- A. `client1` envoie `{"firstName": "Pirate", "role": "admin"}` sur son profil → 422 `role` « champ inconnu » ; en base : « client, prénom Hugo » avant et après.
+- B. Une quantité `-3` → 422 `items.0.quantity` « doit être supérieur ou égal à 1 » ; nombre de commandes inchangé.
+- C. Une commande avec `"price": 0, "totalCents": 0` → 422 sur les deux champs, nombre de commandes inchangé ; C2, la même sans ces champs → 201, total 1 480 centimes = 2 × 740, le prix du plat en base.
+- D. Le livreur de la commande envoie `"status": "teleported"` → 422 « valeur autorisée : delivered » ; statut `paid` avant et après.
+
+**Limite de la preuve :** C2 crée une vraie commande dans la base de démo à chaque exécution du script (une par exécution).
+
+## D33 – Comment la requête de recherche est construite (bloc 2, étape 8)
+**Question de l'énoncé : comment votre code construit-il la requête envoyée à la base ?**
+
+**Réponse :** avec un **gabarit étiqueté de `Bun.sql`** (`sql\`...\``), jamais en collant du texte. Le texte de la requête est fixe ; ce que le client envoie n'y entre que comme **paramètre**. La ligne qui construit la requête, `apps/api/src/routes/restaurants.ts:40`, dans `GET /v1/restaurants?q=` (contrat 2.4.0) :
+
+```ts
+      const rows: RestaurantRow[] = await sql`
+        SELECT id, name FROM restaurants
+        WHERE name ILIKE ${containsPattern(q)}
+        ORDER BY name, id
+        LIMIT 20`;
+```
+
+`${containsPattern(q)}` n'est **pas** une interpolation de chaîne : la fonction `sql` reçoit séparément les morceaux fixes et les valeurs. Bun envoie à PostgreSQL le texte `... WHERE name ILIKE $1 ...`, puis la valeur de `$1` à part (protocole étendu : requête préparée, puis valeurs). PostgreSQL a déjà analysé la requête quand il reçoit la valeur : `' OR '1'='1` est cherché comme un nom de restaurant, il ne peut pas devenir du SQL.
+
+**Ce que fait la route (choix du groupe) :**
+- privée, `x-roles: [client, courier, admin]` ; `q` obligatoire, 2 à 50 caractères, aucun caractère de contrôle (borne du contrat) ;
+- recherche « contient », insensible à la casse (`ILIKE`) ; les accents comptent (pas d'`unaccent`) ;
+- 20 résultats au plus, triés par nom puis id ; réponse `{ "data": [{ "id", "name" }] }`, liste vide si rien ne correspond. Pas de `nextCursor` : une recherche de 2 caractères qui trouve plus de 20 restaurants demande d'affiner, pas de paginer.
+
+**`q` invalide : 400 `INVALID_PARAMETER`, pas 422.** La consigne de départ disait 422 ; c'est une erreur de consigne, pas un choix du groupe (qui fixait seulement 2 à 50 caractères). `q` est un **paramètre** de la requête : comme `limit=101` (D6, D7), il est refusé en 400 par le validateur dérivé du contrat. 422 reste réservé aux **corps** lisibles mais refusés. Obtenir 422 aurait demandé un `if` dans la route qui doublonne la borne du contrat.
+
+**`%`, `_` et `\` échappés côté serveur** (`containsPattern`, ligne 25 du même fichier). Dans un motif `LIKE`, `%` veut dire « n'importe quelle suite » et `_` « n'importe quel caractère » ; `\` est le caractère d'échappement par défaut de PostgreSQL. Sans échappement, `?q=%%` ne serait pas une injection SQL (la valeur reste un paramètre), mais il renverrait toute la table : le client choisirait le motif au lieu du texte cherché. On préfixe ces trois caractères d'un `\` avant d'entourer `q` de `%...%`.
+
+**Révisé :** D14 prévoyait la recherche ouverte sans jeton. Le groupe l'a fermée (privée par défaut, comme le reste du bloc 2) : un annuaire public des restaurants n'est demandé par aucune étape.
+
+**Écarté :**
+- Concaténer (`"... ILIKE '%" + q + "%'"`) ou `sql.unsafe(...)` : c'est l'injection du cours. Le garde-fou de D34 le refuse.
+- Nettoyer `q` (retirer les apostrophes, liste noire de mots) : on ne peut pas énumérer tout ce qui est dangereux, et on abîme des noms légitimes (`L'Ardoise`). Le paramètre rend l'apostrophe inoffensive sans la retirer.
+- `position(lower(q) IN lower(name)) > 0` (pas de jokers à échapper) : correct aussi, mais `ILIKE` est la forme que tout le monde lit, et celle qu'un index trigramme saura servir plus tard.
+- Recherche plein texte (`tsvector`) : trouve des mots entiers, pas `piz` dans « Pizza ».
+
+**Vérifié** (`test/search.test.ts`, 11 tests, sur 8 restaurants dont 3 pizzerias et des noms contenant `%`, `_` et `\`) :
+- `?q=piz` → exactement les 3 pizzerias, triées par nom, clés `id` et `name` seulement ; `PIZ` et `pIz` → les mêmes ;
+- `?q=' OR '1'='1` → 200 et `{"data": []}` ; témoin : la table a bien 8 restaurants et `sushi` en trouve 1 ;
+- `?q=x'; DROP TABLE restaurants; --` → 0 résultat, la table a toujours 8 lignes ;
+- `?q=%%` et `?q=__` → 0 résultat ; témoins : `0%` trouve « 100% Bio », `r_` trouve « Bar_Tabac », `k\S` trouve « Back\Slash » ;
+- 25 pizzerias de plus → 20 résultats ;
+- `q` absent, d'un caractère ou de 51 → 400 `INVALID_PARAMETER` sur `q` (témoin : 2 et 50 caractères acceptés) ; un `q` contenant un caractère NUL → 400, jamais 500 ;
+- sans jeton → 401 ; livreur et admin → 200.
+
+**Sabotages** (sur une copie de sauvegarde, restaurée ensuite) :
+- retirer `%` de l'échappement (`/[\\_]/g`) : exactement 1 test rouge, « ?q=%% ne renvoie pas toute la table : % est un caractère ordinaire ». Les autres restent verts, et c'est attendu : `_` et `\` sont toujours échappés, et aucune valeur n'entre dans le texte SQL ;
+- remplacer le gabarit par `sql.unsafe("... ILIKE '" + containsPattern(q) + "' ...")` (la vraie injection) : 3 tests rouges, le garde-fou de D34 et deux tests de ce fichier : `' OR '1'='1` renvoie alors **les 8 restaurants**, et la tentative de `DROP TABLE` répond 500 (la requête collée devient invalide). La table de test était intacte ensuite (suite complète verte).
+
+**Limites assumées :**
+- Aucun index sur `restaurants.name` : `ILIKE '%piz%'` parcourt toute la table. Avec 20 restaurants c'est sans effet ; avec des milliers, il faudrait un index trigramme (`pg_trgm`, extension et migration non décidées, donc pas ajoutées).
+- Recherche sur le nom seulement : `piz` trouve « Pizza Napoli », pas « Trattoria Roma », qui sert pourtant des pizzas. Le seed n'a qu'une pizzeria par son nom.
+- Sensible aux accents : `creperie` ne trouve pas « La Crêperie Bretonne ».
+- Le tri par nom dépend de la collation de la base (majuscules et minuscules mêlées).
+
+## D34 – Du SQL brut dans le projet ? (bloc 2, étape 8)
+**Question de l'énoncé : si vous utilisez un ORM, y a-t-il du SQL brut quelque part dans votre projet ?**
+
+**Réponse : oui, partout, et c'est voulu.** Prisma ne sert qu'au schéma et aux migrations (D3) : le client Prisma n'est pas installé, **toutes** les requêtes de l'API sont du SQL écrit à la main. La question devient donc : ce SQL est-il construit en collant du texte ? Inventaire fait par recherche (`grep` de `sql\``, `unsafe`, `SELECT|INSERT|UPDATE|DELETE`, `psql`) sur tout le dépôt :
+
+| Où | Forme | Entrée client dedans ? | Verdict |
+|---|---|---|---|
+| `apps/api/src/routes/*.ts` (commandes, paiements, profil, inscription, connexion, admin, recherche) | gabarits étiquetés `sql\`...\`` ; listes par `sql(valeurs)` ; morceaux conditionnels par `sql\`AND ...\`` imbriqués | oui, toujours en **paramètre** | sûr |
+| `apps/api/db/seed.ts` | `sql.unsafe(script)` : exécute `db/seed.sql`, un fichier du dépôt ; le reste en gabarits étiquetés | non (fichier commité, lancé à la main, refusé hors `localhost`) | sûr, seule exception tolérée par le garde-fou |
+| `apps/api/db/seed.sql`, `apps/api/prisma/migrations/*/migration.sql` | SQL statique (Prisma et `CHECK` écrits à la main) | non | sûr |
+| `apps/api/test/setup.ts` | `admin.unsafe(\`CREATE DATABASE "${dbName}"\`)` | non : le nom vient de `TEST_DATABASE_URL`, refusé s'il ne finit pas par `_test` ou si l'hôte n'est pas local | toléré, hors `src` ; non modifié (les refus de `setup.ts` ne se touchent pas) |
+| `apps/api/test/*.ts` | gabarits étiquetés | données de test | sûr |
+| `preuves/**/*.sh` (TP 1 étapes 0, 3 à 8 ; bloc 2 étapes 1, 4, 5) | `psql -c "... WHERE id = '$ORDER'"` : **texte collé** par le shell | non : identifiants lus dans la base ou générés par le script lui-même | collage réel, mais hors API, sans entrée extérieure (limite ci-dessous) |
+
+`CREATE DATABASE` ne peut pas recevoir le nom de la base en paramètre (PostgreSQL n'accepte des paramètres que pour des **valeurs**, pas pour des identifiants) : c'est pour cela que `setup.ts` passe par `unsafe`, avec un nom contrôlé avant.
+
+**Garde-fou automatique** (`test/no-raw-sql.test.ts`) : le test lit tous les fichiers `.ts` de `apps/api/src`, `apps/api/db` et `apps/api/scripts` avec l'analyseur de TypeScript (déjà installé pour `tsc` : aucune dépendance ajoutée) et échoue sur trois formes :
+1. un appel `.unsafe(...)`, sauf l'exception listée (`db/seed.ts`, **exactement une fois** : une seconde occurrence échoue, et si elle disparaît, le test demande de retirer l'exception) ;
+2. un gabarit **non étiqueté** (`` `SELECT ... ${x}` ``) qui contient un mot-clé SQL et une valeur insérée ;
+3. une concaténation `+` dont un morceau est un texte contenant `SELECT`, `INSERT`, `UPDATE` ou `DELETE`.
+Un gabarit étiqueté `sql\`...\`` est accepté : chaque `${...}` y devient un paramètre.
+
+**Parce que :** l'analyseur lit la structure du code, pas des lignes de texte : il sait qu'un gabarit est étiqueté même s'il en contient d'autres (`sql\`... ${admin ? sql\`\` : sql\`AND id = ${moi}\`}\``), ce qu'une expression régulière ligne par ligne confond. Un test qui tourne à chaque `bun run test` et en CI vaut mieux qu'une relecture : on n'oublie pas de le lancer.
+
+**Écarté :**
+- Une règle de lint (Biome n'a pas de règle « SQL collé » ; en écrire une demanderait un plugin) ;
+- Une expression régulière sur le texte des fichiers : elle découpe mal les gabarits imbriqués de `users.ts` et `orders.ts` (une apostrophe inverse ouvre-t-elle ou ferme-t-elle un gabarit ?), donc fausses alertes ou oublis selon l'écriture ;
+- Scanner aussi `test/` : `setup.ts` y a son `unsafe` légitime et les tests fabriquent volontairement du code dangereux (le témoin ci-dessous).
+
+**Vérifié :**
+- **Témoin positif** (premier test du fichier) : sur un extrait de code contenant `sql.unsafe("SELECT ... '" + q + "'")`, `` `SELECT ... '${q}'` `` `"DELETE ... " + id`, et `query += "SELECT ..."` suivi de `sql["unsafe"](query)` (ajouté après la revue de la PR #23), le détecteur trouve les 6 problèmes attendus, à la bonne ligne ; sur des gabarits étiquetés (dont un imbriqué) et un message d'erreur `` `Statut actuel : ${status}` ``, il ne trouve rien ;
+- sur le projet : 0 problème, et `db/seed.ts` compté exactement une fois.
+
+**Sabotages** (sur une copie de sauvegarde de `src/routes/restaurants.ts`, restaurée ensuite) :
+- ajouter dans la route une ligne jamais exécutée, `const debug = sql.unsafe("SELECT id FROM restaurants WHERE name = '" + q + "'")` : **exactement 1 test rouge**, « le code de l'API ne construit aucune requête SQL avec du texte », qui cite la ligne 38 deux fois (`.unsafe()` et concaténation). Les tests de comportement restent verts : la ligne n'est jamais exécutée. C'est le cas que seul ce garde-fou attrape ;
+- faire de la vraie requête un `sql.unsafe` concaténé : ce test et deux tests de recherche tombent (voir D33).
+
+**Revue de code de la PR #23 (corrections avant fusion, remarques mineures seulement) :** le contrat citait `q=%` comme exemple alors que `q` fait au moins 2 caractères : l'exemple devient `q=%%`. Le garde-fou calculait le dossier à lire depuis une URL (`Mes Projets` serait devenu `Mes%20Projets`, dossier introuvable) : il part de `import.meta.dir`. Il voit maintenant aussi `+=` et `sql["unsafe"](...)`, avec un cas de plus dans le témoin. Le script de preuve envoyait chaque recherche de la section C deux fois (nombre et noms pris dans deux réponses différentes) : une seule requête par valeur.
+
+**Limites assumées (c'est une heuristique) :**
+- Il ne suit pas les données : un texte SQL assemblé par `[...].join(" ")`, `String.concat`, `replace` ou dans une fonction d'un autre fichier, puis passé à un pilote autre que `Bun.sql`, n'est pas vu. Il ne voit que `.unsafe` (aussi écrit `sql["unsafe"]`) et le collage direct (`+`, `+=`, gabarit non étiqueté) **d'un texte qui contient SELECT, INSERT, UPDATE ou DELETE** : `query += q` sur une variable qui contient déjà du SQL n'est pas vu, ni un `.unsafe` récupéré par déstructuration (`const { unsafe } = sql`).
+- Les mots-clés cherchés sont `SELECT`, `INSERT`, `UPDATE`, `DELETE` : un `DROP` ou un `WHERE` collés seuls passent. Un gabarit étiqueté par autre chose que `sql` (n'importe quelle fonction) est accepté.
+- Un message d'erreur non étiqueté qui contiendrait par exemple « update » et une valeur serait signalé à tort : on le reformulerait.
+- Les scripts de preuve collent des valeurs dans `psql -c` (tableau ci-dessus). Ces valeurs sont des UUID lus dans la base ou des constantes du script, et ces scripts ne tournent qu'en local ; ils ne sont pas couverts par le garde-fou (Bash, pas TypeScript). Les réécrire avec `psql -v` (variables `:'id'`) serait plus propre ; non fait, ces preuves sont figées.
+
+**Preuve de l'étape 8** (`preuves/bloc2/etape-8/`, API sur la base de développement seedée, en lecture seule ; `API=http://localhost:3101 bash preuves/bloc2/etape-8/capturer.sh`) : avec le jeton de `client1`, `?q=piz` → 200 et « Pizza Napoli », la seule pizzeria du seed par son nom ; `?q=' OR '1'='1` (envoyé encodé, `q=%27+OR+%271%27%3d%271`) → 200 et `{"data": []}`, alors que la table compte 20 restaurants (témoin lu par `psql`) ; `%%`, `__`, `' OR '1'='1' --` et `x'; DROP TABLE restaurants; --` → 0 résultat, `PIZ` → 1, `%` seul → 400 ; 20 restaurants en base après ces recherches. **Ce que PostgreSQL a reçu** (lu dans `pg_stat_activity`, la dernière requête de l'API) : `SELECT id, name FROM restaurants WHERE name ILIKE $1 ORDER BY name, id LIMIT 20` : la valeur cherchée n'est pas dans le texte de la requête, seulement `$1`. Les lignes de code (requête et échappement) sont extraites du fichier par le script, pas recopiées ; 0 `.unsafe(` dans `apps/api/src` ; le garde-fou de D34 tourne : 2 tests verts. Images : `capture-1.png` (les deux recherches et leurs réponses), `capture-2.png` (jokers, requête reçue par PostgreSQL, lignes de code, garde-fou). **Limite :** `?q=%` d'un seul caractère est refusé par la longueur minimale avant d'arriver à la base ; c'est `?q=%%` qui montre que l'échappement fonctionne.
+
 ## D37 – Ce que dit le jeton partenaire (bloc 2, étape 10)
 **Question de l'énoncé : comment votre jeton dit-il ce qu'il autorise ?**
 
