@@ -92,6 +92,51 @@ export async function findClient(
     : null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Même plafond que `client_secret` dans le formulaire (contrat). */
+const SECRET_MAX_LENGTH = 128;
+
+/** Décode une valeur encodée pour un formulaire : `+` vaut une espace. */
+function formDecode(value: string): string | null {
+  try {
+    return decodeURIComponent(value.replaceAll("+", " "));
+  } catch {
+    return null; // un `%` qui n'annonce pas deux chiffres hexadécimaux
+  }
+}
+
+/**
+ * Lit `Authorization: Basic base64(client_id:client_secret)` (RFC 6749,
+ * section 2.3.1) : chaque valeur est encodée pour une URL AVANT le base64, ce qui
+ * permet un `:` dans le secret. null si l'en-tête est illisible : base64 faux,
+ * pas de `:`, encodage faux, identifiant qui n'est pas un UUID, secret vide ou
+ * trop long. Tout cela donne la même réponse qu'un mauvais secret.
+ */
+export function parseBasicAuth(
+  header: string,
+): { clientId: string; clientSecret: string } | null {
+  // « Basic », un ou plusieurs espaces, du base64 strict, rien après.
+  const encoded = /^Basic +([A-Za-z0-9+/]+={0,2})$/i.exec(header)?.[1];
+  if (!encoded) return null;
+  let decoded: string;
+  try {
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+  const colon = decoded.indexOf(":");
+  if (colon < 0) return null;
+  const clientId = formDecode(decoded.slice(0, colon));
+  const clientSecret = formDecode(decoded.slice(colon + 1));
+  if (clientId === null || clientSecret === null) return null;
+  if (!UUID.test(clientId)) return null;
+  if (clientSecret.length < 1 || clientSecret.length > SECRET_MAX_LENGTH) {
+    return null;
+  }
+  return { clientId, clientSecret };
+}
+
 /**
  * L'application si son secret est le bon, null sinon. Application inconnue :
  * le secret est quand même vérifié contre un hash leurre, même temps de réponse

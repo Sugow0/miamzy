@@ -440,6 +440,123 @@ describe("échanger le code contre un jeton (D41)", () => {
     expect((await exchange({ code })).status).toBe(200);
   });
 
+  describe("l'application s'authentifie par Authorization: Basic (RFC 6749, 2.3.1)", () => {
+    /** Encodage d'un formulaire (RFC 6749, annexe B), avant le base64. */
+    const formEncode = (value: string) =>
+      new URLSearchParams({ v: value }).toString().slice(2);
+    const basic = (id: string, secret: string) =>
+      `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
+    /** L'échange sans client_id ni client_secret dans le formulaire. */
+    const exchangeWith = (
+      authorization: string,
+      change: Record<string, string> = {},
+    ) => {
+      const init = formBody({
+        grant_type: "authorization_code",
+        redirect_uri: REDIRECT,
+        code: "",
+        ...change,
+      });
+      const headers = new Headers(init.headers);
+      headers.set("authorization", authorization);
+      return send("/v1/oauth/token", { ...init, headers });
+    };
+
+    test("l'en-tête seul suffit : 200 et un jeton délégué", async () => {
+      const code = await authorize();
+      const res = await exchangeWith(
+        basic(stats.clientId, stats.clientSecret),
+        { code },
+      );
+      expect(res.status).toBe(200);
+      expect(json(res).token_type).toBe("Bearer");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    });
+
+    test("les valeurs sont décodées comme un formulaire : un secret avec « : », espace, % et accent", async () => {
+      const secret = "s3:cr et+%é";
+      await sql`UPDATE oauth_clients SET secret_hash = ${await hashPassword(secret)}
+        WHERE id = ${stats.clientId}`;
+      const code = await authorize();
+      // Envoyé sans encodage : le « % » ne se décode pas, l'en-tête est illisible.
+      const raw = await exchangeWith(basic(stats.clientId, secret), { code });
+      expect(raw.status).toBe(400);
+      expect(json(raw).error.code).toBe("INVALID_CLIENT");
+      const res = await exchangeWith(
+        basic(formEncode(stats.clientId), formEncode(secret)),
+        { code },
+      );
+      expect(res.status).toBe(200);
+    });
+
+    test("mauvais secret par l'en-tête : la même réponse que par le formulaire", async () => {
+      const code = await authorize();
+      const viaHeader = await exchangeWith(
+        basic(stats.clientId, "pas-le-bon"),
+        { code },
+      );
+      const viaForm = await exchange({ code, client_secret: "pas-le-bon" });
+      expect(viaHeader.status).toBe(400);
+      expect(viaHeader.text).toBe(viaForm.text);
+      expect((await exchange({ code })).status).toBe(200);
+    });
+
+    test("l'en-tête ET les champs du formulaire : 400 INVALID_CLIENT, même avec les bons secrets, le code n'est pas consommé", async () => {
+      const code = await authorize();
+      const res = await exchangeWith(
+        basic(stats.clientId, stats.clientSecret),
+        { code, client_id: stats.clientId, client_secret: stats.clientSecret },
+      );
+      expect(res.status).toBe(400);
+      expect(json(res).error.code).toBe("INVALID_CLIENT");
+      expect((await exchange({ code })).status).toBe(200);
+    });
+
+    test("un en-tête illisible : 400 INVALID_CLIENT, jamais 500, le code n'est pas consommé", async () => {
+      const code = await authorize();
+      const b64 = (text: string) => Buffer.from(text).toString("base64");
+      for (const header of [
+        "Basic",
+        "Basic !!!!",
+        `Basic ${b64("sans-deux-points")}`,
+        `Basic ${b64("pas-un-uuid:secret")}`,
+        `Basic ${b64(`${stats.clientId}:`)}`,
+        `Basic ${b64(`${stats.clientId}:%zz`)}`,
+        `Basic ${b64(`${stats.clientId}:${"x".repeat(129)}`)}`,
+        `Basic ${Buffer.from([0xff, 0x3a, 0x61]).toString("base64")}`,
+        `Bearer ${b64(`${stats.clientId}:${stats.clientSecret}`)}`,
+      ]) {
+        const res = await exchangeWith(header, { code });
+        expect(res.status).toBe(400);
+        expect(json(res).error.code).toBe("INVALID_CLIENT");
+      }
+      expect((await exchange({ code })).status).toBe(200);
+    });
+
+    test("ni en-tête ni champs, ou un seul des deux champs : 400 INVALID_CLIENT", async () => {
+      const code = await authorize();
+      const fields = (extra: Record<string, string>) =>
+        send(
+          "/v1/oauth/token",
+          formBody({
+            grant_type: "authorization_code",
+            redirect_uri: REDIRECT,
+            code,
+            ...extra,
+          }),
+        );
+      for (const res of [
+        await fields({}),
+        await fields({ client_id: stats.clientId }),
+        await fields({ client_secret: stats.clientSecret }),
+      ]) {
+        expect(res.status).toBe(400);
+        expect(json(res).error.code).toBe("INVALID_CLIENT");
+      }
+      expect((await exchange({ code })).status).toBe(200);
+    });
+  });
+
   test("une autre adresse de retour que celle de la demande : 400 INVALID_GRANT", async () => {
     const code = await authorize();
     const res = await exchange({ code, redirect_uri: `${REDIRECT}/autre` });
