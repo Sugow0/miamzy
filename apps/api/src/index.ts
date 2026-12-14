@@ -1,6 +1,6 @@
 import { type Server, SQL } from "bun";
 import { createApp } from "./app";
-import { parseTtlSeconds } from "./auth";
+import { parseJwtSecret, parseTtlSeconds } from "./auth";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -8,10 +8,13 @@ if (!url) {
   process.exit(1);
 }
 
-// Aucune valeur par défaut pour la clé de signature : sans elle, on ne démarre pas.
-const secret = process.env.JWT_SECRET;
-if (!secret) {
-  console.error("JWT_SECRET manquant (voir .env.example).");
+// Aucune valeur par défaut pour la clé de signature : sans elle, ou trop courte
+// (moins de 32 caractères), on ne démarre pas.
+let secret: string;
+try {
+  secret = parseJwtSecret(process.env.JWT_SECRET);
+} catch (err) {
+  console.error((err as Error).message);
   process.exit(1);
 }
 

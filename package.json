@@ -7,6 +7,7 @@
   "scripts": {
     "api": "bun run --filter @miamzy/api dev",
     "test": "bun run --filter @miamzy/api test",
+    "setup:env": "bun run --filter @miamzy/api setup:env",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "lint": "biome check .",

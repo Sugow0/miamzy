@@ -50,3 +50,7 @@ section etape-7/captures.txt "C. " "C2. " "D. " | render 7 2
 # Étape 8 : « les deux recherches et leurs réponses ; la ligne de code qui construit la requête ».
 { sed -n '2,3p' etape-8/captures.txt; echo; section etape-8/captures.txt "A. " "B. "; } | render 8 1
 section etape-8/captures.txt "C. " "D. " "E. " "F. " | render 8 2
+# Étape 9 : « le résultat d'une recherche de vos secrets dans tout l'historique Git ».
+section etape-9/captures.txt "A. " "C. " "D. " | render 9 1
+section etape-9/captures.txt "E. " | render 9 2
+section etape-9/captures.txt "F. " | render 9 3
