@@ -537,7 +537,7 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 ```
 
-`verify` recalcule la signature HMAC avec **notre** clé et la compare à celle du jeton, contrôle que l'en-tête annonce bien `HS256`, puis vérifie `exp`, `iat` et `nbf`. Le contenu n'est utilisé qu'**après** ces contrôles, puis sa forme est revérifiée (`sub` est un UUID, `role` est l'un des trois rôles). Recherche dans `src/` : aucun `decode(` ni `atob(` sur un jeton ; `decode` n'est utilisé que dans les tests, pour fabriquer des jetons falsifiés.
+`verify` contrôle que le jeton a 3 parties et que l'en-tête annonce bien `HS256`, vérifie `exp`, `iat` et `nbf`, puis recalcule la signature HMAC avec **notre** clé et la compare à celle du jeton (ordre lu dans le code de `hono` 4.13.19 : les dates passent **avant** la signature, d'où la revérification de la signature avant de répondre `TOKEN_EXPIRED`, voir la revue de la PR #15 en D19). Le contenu n'est utilisé qu'**après** ces contrôles, puis sa forme est revérifiée (`sub` est un UUID, `role` est l'un des trois rôles). Recherche dans `src/` : aucun `decode(` ni `atob(` sur un jeton ; `decode` n'est utilisé que dans les tests, pour fabriquer des jetons falsifiés.
 
 **La différence avec le cas 3 du cours :** `JSON.parse(atob(token.split('.')[1]))` **lit** la partie du milieu et ignore la troisième (la signature). N'importe qui peut alors réécrire `"role": "membre"` en `"role": "coach"`, réencoder en base64 et être cru sur parole. Lire et vérifier ne sont pas le même verbe.
 
@@ -559,7 +559,10 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 | Jeton forgé | Ce que tente l'attaquant | Refusé par |
 |---|---|---|
 | En-tête `{"alg":"none"}` (et `None`, `NONE`), signature vide | Faire croire que le jeton n'a pas besoin de signature | `hono/jwt` : `none` n'est pas un algorithme accepté (`JwtHeaderInvalid`) |
-| En-tête `HS256` gardé, signature retirée (`a.b.` ou `a.b`) | Garder un en-tête crédible sans signer | La signature recalculée ne correspond pas |
+| En-tête `HS256` gardé, signature vide (`a.b.`) | Garder un en-tête crédible sans signer | La signature recalculée ne correspond pas |
+| En-tête `HS256` gardé, signature et dernier point retirés (`a.b`) | Idem | Format refusé avant tout calcul : 3 parties attendues |
+
+**Revue de code de la PR #16 (corrections avant fusion) :** le témoin signait le rôle `client` alors que les faux jetons portent `admin` : il ne prouvait pas que leur 401 vient de la signature et non du rôle. Il signe maintenant exactement le même contenu (`admin`). Les tests « identité changée », « signature retirée » et « HS512 » vérifient aussi le code `UNAUTHENTICATED`, plus seulement le statut 401. L'ordre des contrôles de `verify` (D20) et la raison du refus de `a.b` (tableau ci-dessus) sont corrigés d'après le code de `hono`.
 | Signé avec **notre** clé mais en `HS512` | Changer d'algorithme (confusion d'algorithme) | Notre code : l'algorithme attendu est fixé à `HS256` (D17) |
 
 **Parce que :** la vulnérabilité historique `alg: none` venait de bibliothèques qui lisaient l'algorithme **dans le jeton** et acceptaient « aucun ». Notre code ne lit jamais l'algorithme dans le jeton : il impose `HS256`.
