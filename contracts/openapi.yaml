@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miamzy API
-  version: 2.5.0
+  version: 2.6.0
   description: |
     API de livraison de repas Miamzy. Contrat source de vérité (contract-first).
 
@@ -24,8 +24,27 @@ info:
       `x-scopes` exige un jeton qui porte l'une d'elles. Sinon : 403
       `FORBIDDEN`. Les opérations publiques (`security: []`) ne lisent aucun
       jeton : la règle ne s'y applique pas.
+    - Pages HTML (2.6.0) : `GET` et `POST /v1/oauth/authorize` servent une
+      page (`text/html`) à un navigateur, ou redirigent (302, en-tête
+      `Location`). Les erreurs de forme (paramètre, formulaire) gardent le
+      format `Error` en JSON. Le garde-fou des réponses contrôle le statut et
+      le type de média de chaque réponse, et le corps des réponses JSON.
 
     Historique :
+    - 2.6.0 (additif) : écran d'autorisation (OAuth 2 simplifié, flux « code
+      d'autorisation », sans PKCE ni jeton de rafraîchissement). Une
+      application tierce, enregistrée par un script d'administration, envoie
+      le client sur `GET /v1/oauth/authorize` ; il accepte ou refuse avec son
+      e-mail et son mot de passe (`POST /v1/oauth/authorize`, mêmes compteurs
+      anti force brute que `POST /v1/tokens`) ; l'application échange le code
+      reçu contre un jeton délégué (`POST /v1/oauth/token`, formulaire
+      `application/x-www-form-urlencoded` et champs en snake_case, comme dans
+      la RFC 6749). Nouveau rôle de jeton `delegate`, portée `orders:read`,
+      limité aux commandes d'un client : `GET /v1/users/{id}/orders`. Le
+      client liste et retire ses accords : `GET /v1/users/{id}/grants`,
+      `DELETE /v1/users/{id}/grants/{grantId}` ; un jeton délégué dont
+      l'accord est retiré reçoit 401 `TOKEN_REVOKED`. Nouvelles erreurs 400
+      `INVALID_GRANT`, `INVALID_CLIENT`, `INVALID_FORM`, 404 `GRANT_NOT_FOUND`.
     - 2.5.0 (additif) : jeton partenaire en lecture seule (rôle `partner`,
       portée `orders:read`, un seul restaurant), émis hors de l'API par un
       script d'administration. Nouvelle route `GET /v1/restaurants/{id}/orders`
@@ -88,6 +107,7 @@ tags:
   - name: restaurants
   - name: users
   - name: partners
+  - name: oauth
 
 paths:
   /v1/orders:
@@ -587,6 +607,293 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /v1/users/{id}/orders:
+    get:
+      tags: [oauth]
+      operationId: listDelegatedOrders
+      x-roles: [delegate]
+      x-scopes: ["orders:read"]
+      summary: Lister les commandes d'un client (application autorisée, lecture seule)
+      description: |
+        Réservé au jeton délégué de portée `orders:read` (2.6.0), obtenu par
+        `POST /v1/oauth/token` après l'accord du client. Un compte ou un
+        partenaire reçoit 403. Le client est celui du jeton (`user_id` de la
+        réponse de `POST /v1/oauth/token`) : un autre `{id}` donne 404
+        `USER_NOT_FOUND`, la même réponse que pour un compte qui n'existe pas.
+        Même pagination que `GET /v1/orders` (curseur, 100 au maximum).
+        Un jeton dont l'accord a été retiré par le client reçoit 401
+        `TOKEN_REVOKED`.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Une page des commandes du client qui a donné son accord.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/users/{id}/grants:
+    get:
+      tags: [oauth]
+      operationId: listGrants
+      x-roles: [client]
+      summary: Lister les applications que le client a autorisées
+      description: |
+        Les accords ACTIFS du client (2.6.0) : application, portée, date, du
+        plus récent au plus ancien, 100 au plus. Un accord retiré n'apparaît
+        plus. Ses propres accords seulement : l'`{id}` d'un autre donne 404
+        `USER_NOT_FOUND`, comme un compte inexistant.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: Les accords actifs du client.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/users/{id}/grants/{grantId}:
+    delete:
+      tags: [oauth]
+      operationId: revokeGrant
+      x-roles: [client]
+      summary: Retirer son accord à une application
+      description: |
+        Retire l'accord (2.6.0) : les jetons délégués émis pour lui sont
+        refusés dès la requête suivante (401 `TOKEN_REVOKED`). Les autres
+        accords du client ne changent pas. Rejouer la requête répond encore
+        204, la date du premier retrait est gardée. L'accord d'un autre client,
+        ou un accord inconnu, donne 404 `GRANT_NOT_FOUND` ; l'`{id}` d'un autre
+        donne 404 `USER_NOT_FOUND`.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+        - $ref: "#/components/parameters/GrantIdPath"
+      responses:
+        "204":
+          description: Accord retiré (ou déjà retiré). Aucun corps.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/oauth/authorize:
+    get:
+      tags: [oauth]
+      operationId: showConsentPage
+      summary: Page d'autorisation (« Cette application souhaite lire vos commandes »)
+      security: []
+      description: |
+        Page HTML servie au navigateur du client (2.6.0). L'application
+        tierce y envoie le client avec son `client_id`, son adresse de retour
+        (`redirect_uri`, identique au caractère près à celle enregistrée) et un
+        `state` qu'elle vérifiera au retour. Application inconnue ou adresse
+        de retour différente : page d'erreur 400 SANS redirection (sinon
+        n'importe qui pourrait se servir de Miamzy pour rediriger vers un site
+        piégé). Sinon : la page « <application> souhaite lire vos commandes »,
+        avec e-mail, mot de passe et deux boutons, Refuser et Autoriser. La
+        page n'exécute aucun script ; elle est servie avec une
+        `Content-Security-Policy` stricte, `X-Frame-Options: DENY` et
+        `Cache-Control: no-store`.
+      parameters:
+        - $ref: "#/components/parameters/OAuthClientId"
+        - $ref: "#/components/parameters/OAuthRedirectUri"
+        - $ref: "#/components/parameters/OAuthState"
+        - $ref: "#/components/parameters/OAuthScope"
+        - name: response_type
+          in: query
+          required: false
+          description: Toujours `code` (flux « code d'autorisation »). Facultatif.
+          schema:
+            type: string
+            enum: [code]
+      responses:
+        "200":
+          description: La page d'autorisation.
+          content:
+            text/html:
+              schema:
+                $ref: "#/components/schemas/HtmlPage"
+        "400":
+          description: >-
+            Application inconnue ou adresse de retour non enregistrée : page
+            d'erreur, sans redirection. Paramètre absent ou invalide : erreur
+            JSON (`INVALID_PARAMETER`).
+          content:
+            text/html:
+              schema:
+                $ref: "#/components/schemas/HtmlPage"
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      tags: [oauth]
+      operationId: submitConsent
+      summary: Refuser ou autoriser l'application (formulaire de la page)
+      security: []
+      description: |
+        Reçoit le formulaire de la page (2.6.0). L'application et l'adresse
+        de retour sont revérifiées (400 sans redirection sinon).
+        - Refuser : 302 vers `redirect_uri?error=access_denied&state=…`.
+        - Autoriser : l'e-mail et le mot de passe sont vérifiés avec les
+          compteurs anti force brute de `POST /v1/tokens` (2.2.0), partagés
+          avec elle. Mauvais identifiants : la page revient en 401 avec un
+          message générique, sans redirection. Compte bloqué : 429 avec
+          `Retry-After`. Seul un compte `client` peut autoriser (403 sinon,
+          aucun accord). Sinon : un accord est créé, avec un code à usage
+          unique valable 60 secondes, et 302 vers
+          `redirect_uri?code=…&state=…`.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/ConsentForm"
+      responses:
+        "302":
+          description: >-
+            Retour vers l'application : `?code=…&state=…` (accord donné) ou
+            `?error=access_denied&state=…` (refus). Aucun corps.
+          headers:
+            Location:
+              description: Adresse de retour enregistrée, complétée.
+              required: true
+              schema:
+                type: string
+                examples:
+                  ["https://app.example/retour?code=Xy3…&state=af0ifjsldkj"]
+        "400":
+          description: >-
+            Application inconnue ou adresse de retour différente : page
+            d'erreur, sans redirection. Formulaire illisible : erreur JSON
+            (`INVALID_FORM`).
+          content:
+            text/html:
+              schema:
+                $ref: "#/components/schemas/HtmlPage"
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: >-
+            E-mail ou mot de passe incorrect : la page revient avec un message
+            générique (le même, que le compte existe ou non).
+          content:
+            text/html:
+              schema:
+                $ref: "#/components/schemas/HtmlPage"
+        "403":
+          description: >-
+            Le compte n'est pas un compte client : aucun accord n'est créé.
+          content:
+            text/html:
+              schema:
+                $ref: "#/components/schemas/HtmlPage"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          description: >-
+            Trop d'échecs de connexion sur ce compte ou depuis cette adresse IP
+            (page, avec `Retry-After`), ou limite globale de requêtes (JSON).
+          headers:
+            Retry-After:
+              description: Secondes à attendre avant de réessayer.
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            text/html:
+              schema:
+                $ref: "#/components/schemas/HtmlPage"
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/oauth/token:
+    post:
+      tags: [oauth]
+      operationId: exchangeAuthorizationCode
+      summary: Échanger un code d'autorisation contre un jeton délégué
+      security: []
+      description: |
+        Appelée par le SERVEUR de l'application tierce (2.6.0), jamais par le
+        navigateur : elle s'authentifie avec son `client_secret`. Formulaire
+        `application/x-www-form-urlencoded` et champs en snake_case, comme
+        dans la RFC 6749 (section 4.1.3), pour qu'une bibliothèque OAuth
+        ordinaire puisse l'appeler.
+        Application inconnue ou secret faux : 400 `INVALID_CLIENT`, le code
+        n'est pas consommé. Code inconnu, expiré (60 secondes), déjà utilisé,
+        émis pour une autre application, accord retiré, ou `redirect_uri`
+        différente : 400 `INVALID_GRANT`. Un code présenté une seconde fois
+        retire aussi l'accord (RFC 6749, section 4.1.2) : le jeton déjà émis
+        avec lui est refusé.
+        Les erreurs gardent le format du projet (`Error`), pas celui de la
+        RFC (`{"error": "invalid_grant"}`).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/OAuthTokenRequest"
+      responses:
+        "200":
+          description: >-
+            Jeton délégué émis. Réponse servie avec `Cache-Control: no-store`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthToken"
+        "400":
+          description: >-
+            `INVALID_CLIENT` (application inconnue ou secret faux),
+            `INVALID_GRANT` (code refusé) ou `INVALID_FORM` (formulaire
+            illisible).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: INVALID_GRANT
+                  message: "Ce code d'autorisation n'est pas valable : inconnu, expiré ou déjà utilisé."
+                  details: []
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -601,6 +908,11 @@ components:
         contenu `sub` (id du partenaire), `role: partner`, `scope`
         (`orders:read`), `restaurantId`, `iat`, `exp`. Révocable à tout moment
         (401 `TOKEN_REVOKED`).
+        Jeton délégué (2.6.0), émis par `POST /v1/oauth/token` après l'accord
+        du client : même clé et même algorithme, 1 heure, contenu `sub` (id de
+        l'accord), `role: delegate`, `scope` (`orders:read`), `userId` (le
+        client), `iat`, `exp`. Le client le retire quand il veut (401
+        `TOKEN_REVOKED`).
 
   parameters:
     IdPath:
@@ -610,6 +922,47 @@ components:
       schema:
         type: string
         format: uuid
+    GrantIdPath:
+      name: grantId
+      in: path
+      required: true
+      description: Identifiant de l'accord (champ `id` de `GET /v1/users/{id}/grants`).
+      schema:
+        type: string
+        format: uuid
+    OAuthClientId:
+      name: client_id
+      in: query
+      required: true
+      description: Identifiant de l'application, donné à son enregistrement.
+      schema:
+        type: string
+        format: uuid
+    OAuthRedirectUri:
+      name: redirect_uri
+      in: query
+      required: true
+      description: >-
+        Adresse de retour de l'application. Doit être identique, au caractère
+        près, à celle enregistrée : aucune autre n'est jamais suivie.
+      schema:
+        $ref: "#/components/schemas/RedirectUri"
+    OAuthState:
+      name: state
+      in: query
+      required: true
+      description: >-
+        Valeur choisie par l'application, renvoyée telle quelle au retour :
+        elle vérifie ainsi que le retour répond à SA demande (RFC 6749, 10.12).
+      schema:
+        $ref: "#/components/schemas/OAuthState"
+    OAuthScope:
+      name: scope
+      in: query
+      required: true
+      description: Portée demandée. Seule `orders:read` existe.
+      schema:
+        $ref: "#/components/schemas/OAuthScope"
     Limit:
       name: limit
       in: query
@@ -972,6 +1325,139 @@ components:
       pattern: "^\\+[1-9][0-9]{6,14}$"
       description: Numéro au format international E.164 (ex. `+33611223344`).
 
+    HtmlPage:
+      type: string
+      description: >-
+        Document HTML complet (2.6.0). Tout texte inséré (nom de
+        l'application, e-mail saisi, `state`) est échappé.
+
+    RedirectUri:
+      type: string
+      minLength: 1
+      maxLength: 2048
+      # Aucun caractère de contrôle : la valeur est recopiée dans la page et
+      # dans l'en-tête Location.
+      pattern: "^[^\\u0000-\\u001F\\u007F]+$"
+
+    OAuthState:
+      type: string
+      minLength: 1
+      maxLength: 500
+      # Caractères visibles ASCII et espace (VSCHAR de la RFC 6749, annexe A.5).
+      pattern: "^[\\u0020-\\u007E]+$"
+
+    OAuthScope:
+      type: string
+      enum: ["orders:read"]
+
+    ConsentForm:
+      type: object
+      description: >-
+        Formulaire de la page d'autorisation (2.6.0). Les champs cachés
+        reprennent la demande ; `decision` est le bouton pressé. Avec
+        `deny`, l'e-mail et le mot de passe ne sont pas lus (un navigateur les
+        envoie vides).
+      required: [client_id, redirect_uri, state, scope, decision]
+      additionalProperties: false
+      properties:
+        client_id:
+          type: string
+          format: uuid
+        redirect_uri:
+          $ref: "#/components/schemas/RedirectUri"
+        state:
+          $ref: "#/components/schemas/OAuthState"
+        scope:
+          $ref: "#/components/schemas/OAuthScope"
+        decision:
+          type: string
+          enum: [allow, deny]
+        email:
+          type: string
+          maxLength: 254
+          pattern: "^[^\\u0000-\\u001F\\u007F]*$"
+        password:
+          type: string
+          maxLength: 128
+
+    OAuthTokenRequest:
+      type: object
+      description: >-
+        Échange d'un code (RFC 6749, 4.1.3), noms de champs de la RFC.
+      required: [grant_type, code, redirect_uri, client_id, client_secret]
+      additionalProperties: false
+      properties:
+        grant_type:
+          type: string
+          enum: [authorization_code]
+        code:
+          type: string
+          minLength: 1
+          maxLength: 128
+        redirect_uri:
+          $ref: "#/components/schemas/RedirectUri"
+        client_id:
+          type: string
+          format: uuid
+        client_secret:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    OAuthToken:
+      type: object
+      description: >-
+        Réponse de la RFC 6749 (5.1), noms de champs de la RFC, plus `user_id`
+        (le client qui a donné son accord, à mettre dans
+        `GET /v1/users/{id}/orders`).
+      required: [access_token, token_type, expires_in, scope, user_id]
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          description: "JWT à envoyer dans `Authorization: Bearer <jeton>`."
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: Durée de validité, en secondes (1 heure au plus).
+        scope:
+          $ref: "#/components/schemas/OAuthScope"
+        user_id:
+          type: string
+          format: uuid
+
+    Grant:
+      type: object
+      description: Un accord donné par le client à une application (2.6.0).
+      required: [id, appName, scope, createdAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        appName:
+          type: string
+          description: Nom de l'application, tel qu'enregistré.
+        scope:
+          $ref: "#/components/schemas/OAuthScope"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+
+    GrantList:
+      type: object
+      required: [data]
+      additionalProperties: false
+      properties:
+        data:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Grant"
+
     ErrorDetail:
       type: object
       required: [field, issue]
@@ -1026,7 +1512,8 @@ components:
       description: >-
         Jeton absent, invalide (signature fausse, modifié, mal formé), expiré
         ou révoqué. `TOKEN_EXPIRED` dit au client de se reconnecter ;
-        `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré ;
+        `TOKEN_REVOKED` (2.5.0) dit à un partenaire que son accès a été retiré,
+        ou (2.6.0) à une application que le client a retiré son accord ;
         tous les autres cas donnent `UNAUTHENTICATED`, sans dire ce qui cloche
         dans le jeton.
       content:
@@ -1054,8 +1541,8 @@ components:
               details: []
     NotFound:
       description: >-
-        Ressource inconnue (commande, restaurant, plat ou utilisateur), ou
-        ressource d'un autre (même réponse).
+        Ressource inconnue (commande, restaurant, plat, utilisateur ou accord),
+        ou ressource d'un autre (même réponse).
       content:
         application/json:
           schema:
