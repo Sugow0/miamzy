@@ -430,7 +430,13 @@ Le cadre du bloc 2 a été tranché par le groupe avant le code (questions posé
 - En production, créer le premier admin demanderait un script d'administration (même principe : accès à la machine), pas encore écrit.
 - Les 4 comptes de démo partagent le même mot de passe (hachés séparément) : acceptable pour une démo locale, jamais en production.
 
-**Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
+**Revue de code de la PR #14 (corrections avant fusion) :**
+- **Une 500 provoquée par un client** : un prénom contenant un caractère NUL (`\u0000`) passait la validation du contrat, puis PostgreSQL refusait l'octet et l'API répondait 500. Le contrat refuse maintenant les caractères de contrôle et un prénom fait seulement d'espaces (`pattern` de `firstName`) : 422 avant toute requête. Testé (`users.test.ts`).
+- **L'unicité de l'e-mail dépendait de chaque appelant** : l'index `UNIQUE` est sensible à la casse, seule la route d'inscription mettait l'adresse en minuscules. La base l'exige désormais (contrainte `users_email_lowercase`, migration écrite à la main car Prisma ne modélise pas les `CHECK`). Testé, sabotage compris : sans la contrainte, exactement le test « la base refuse une adresse en majuscules » échoue.
+- **Le seed vérifie qu'il trouve chacun des 4 comptes de démo** : s'il en manque un, il s'arrête en erreur au lieu de laisser un compte sans mot de passe utilisable.
+- Constaté, non réécrit (historique poussé) : la migration `user_roles` a été commitée sous `feat(db)` avec le schéma, au lieu d'un commit `chore(db)` séparé.
+
+**Preuve de l'étape 1** (`preuves/bloc2/etape-1/`, rejouable, base fraîchement seedée) : inscription → 201 avec 3 clés ; `role: admin` → 422 ; table des utilisateurs : les 4 comptes de démo et le compte créé ont un hash `$argon2id$` ; 201 clients, 1 livreur, 1 admin ; 0 hash contenant le mot de passe envoyé (contrôle de bon sens seulement : il vaut 0 pour tout hash, la preuve que c'est de l'Argon2id est le préfixe `$argon2id$` affiché, et les tests vérifient le mot de passe contre le hash) ; 0 occurrence du mot de passe dans la réponse, avec témoin positif (le prénom envoyé est bien trouvé). L'API tourne sur le port 3100 pour les preuves : le 3000 est pris par un autre projet de la machine (`API=http://localhost:3100 bash preuves/bloc2/etape-1/capturer.sh`).
 
 ## D17 – Signature du jeton et routes privées par défaut (bloc 2, étape 2)
 **Question de l'énoncé : quel algorithme de signature, et pourquoi ?**
@@ -508,6 +514,14 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 
 **Vérifié** (`test/expiry.test.ts`) : un jeton émis il y a 16 minutes → 401 `TOKEN_EXPIRED` avec « reconnectez-vous » ; **témoin** : un jeton émis il y a 14 minutes est accepté (le test n'est pas muet) ; plafond à 900 secondes. La preuve de l'étape attend réellement l'expiration avec `JWT_TTL_SECONDS=2`.
 
+**Revue de code de la PR #15 (corrections avant fusion) :**
+- **Un jeton forgé et expiré recevait `TOKEN_EXPIRED`** (« reconnectez-vous ») au lieu du refus générique : `hono/jwt` contrôle `exp` **avant** la signature. On ne répond « expiré » que si la signature est bonne (`isSigned`, revérification sans contrôle de `exp`) ; sinon `UNAUTHENTICATED`. Testé, sabotage compris : sans ce contrôle, exactement le test « forgé ET expiré » échoue.
+- **Un jeton bien signé sans `exp` valait pour toujours** (`hono` ne contrôle `exp` que s'il est présent) : refusé en 401.
+- **En-tête `Authorization`** lu par `/^Bearer +(\S+)$/i` : plusieurs espaces acceptés (RFC 7235), du texte après le jeton refusé (avant : l'inverse).
+- **Le plafond de 900 secondes est testé** : la lecture de `JWT_TTL_SECONDS` est dans `parseTtlSeconds` (0, 901, 86400, `abc`, vide, 1.5 et -5 refusés).
+- **Les preuves du TP 1 sont figées au contrat 1.x** (choix du groupe) : depuis le jeton obligatoire, leurs scripts reçoivent 401 ou 422. `preuves/README.md` dit comment les rejouer (revenir au dernier commit du TP 1).
+- Reporté à l'étape 9, comme prévu en D17 : refuser une `JWT_SECRET` de moins de 32 caractères.
+
 **Limites assumées :**
 - Le client retape son mot de passe toutes les 15 minutes d'activité : acceptable pour le TP, gênant pour une vraie application.
 - Les horloges du serveur et du client peuvent différer : le client doit se fier au 401, pas à `expiresIn`.
@@ -523,7 +537,7 @@ Le jeton est lu une seule fois par le middleware `authenticate` (après le limit
 payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 ```
 
-`verify` recalcule la signature HMAC avec **notre** clé et la compare à celle du jeton, contrôle que l'en-tête annonce bien `HS256`, puis vérifie `exp`, `iat` et `nbf`. Le contenu n'est utilisé qu'**après** ces contrôles, puis sa forme est revérifiée (`sub` est un UUID, `role` est l'un des trois rôles). Recherche dans `src/` : aucun `decode(` ni `atob(` sur un jeton ; `decode` n'est utilisé que dans les tests, pour fabriquer des jetons falsifiés.
+`verify` contrôle que le jeton a 3 parties et que l'en-tête annonce bien `HS256`, vérifie `exp`, `iat` et `nbf`, puis recalcule la signature HMAC avec **notre** clé et la compare à celle du jeton (ordre lu dans le code de `hono` 4.13.19 : les dates passent **avant** la signature, d'où la revérification de la signature avant de répondre `TOKEN_EXPIRED`, voir la revue de la PR #15 en D19). Le contenu n'est utilisé qu'**après** ces contrôles, puis sa forme est revérifiée (`sub` est un UUID, `role` est l'un des trois rôles). Recherche dans `src/` : aucun `decode(` ni `atob(` sur un jeton ; `decode` n'est utilisé que dans les tests, pour fabriquer des jetons falsifiés.
 
 **La différence avec le cas 3 du cours :** `JSON.parse(atob(token.split('.')[1]))` **lit** la partie du milieu et ignore la troisième (la signature). N'importe qui peut alors réécrire `"role": "membre"` en `"role": "coach"`, réencoder en base64 et être cru sur parole. Lire et vérifier ne sont pas le même verbe.
 
@@ -545,7 +559,10 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 | Jeton forgé | Ce que tente l'attaquant | Refusé par |
 |---|---|---|
 | En-tête `{"alg":"none"}` (et `None`, `NONE`), signature vide | Faire croire que le jeton n'a pas besoin de signature | `hono/jwt` : `none` n'est pas un algorithme accepté (`JwtHeaderInvalid`) |
-| En-tête `HS256` gardé, signature retirée (`a.b.` ou `a.b`) | Garder un en-tête crédible sans signer | La signature recalculée ne correspond pas |
+| En-tête `HS256` gardé, signature vide (`a.b.`) | Garder un en-tête crédible sans signer | La signature recalculée ne correspond pas |
+| En-tête `HS256` gardé, signature et dernier point retirés (`a.b`) | Idem | Format refusé avant tout calcul : 3 parties attendues |
+
+**Revue de code de la PR #16 (corrections avant fusion) :** le témoin signait le rôle `client` alors que les faux jetons portent `admin` : il ne prouvait pas que leur 401 vient de la signature et non du rôle. Il signe maintenant exactement le même contenu (`admin`). Les tests « identité changée », « signature retirée » et « HS512 » vérifient aussi le code `UNAUTHENTICATED`, plus seulement le statut 401. L'ordre des contrôles de `verify` (D20) et la raison du refus de `a.b` (tableau ci-dessus) sont corrigés d'après le code de `hono`.
 | Signé avec **notre** clé mais en `HS512` | Changer d'algorithme (confusion d'algorithme) | Notre code : l'algorithme attendu est fixé à `HS256` (D17) |
 
 **Parce que :** la vulnérabilité historique `alg: none` venait de bibliothèques qui lisaient l'algorithme **dans le jeton** et acceptaient « aucun ». Notre code ne lit jamais l'algorithme dans le jeton : il impose `HS256`.

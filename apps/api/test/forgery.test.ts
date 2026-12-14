@@ -54,6 +54,7 @@ describe("un jeton qu'on ne peut pas modifier (bloc 2, étape 3)", () => {
 
     const res = await call(`/v1/users/${victim.id}`, { token: forged });
     expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("UNAUTHENTICATED");
   });
 
   test("jeton bien formé mais signé avec une autre clé : 401", async () => {
@@ -87,6 +88,7 @@ describe("un jeton qu'on ne peut pas modifier (bloc 2, étape 3)", () => {
     for (const stripped of [`${header}.${payload}.`, `${header}.${payload}`]) {
       const res = await call("/v1/orders", { token: stripped });
       expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe("UNAUTHENTICATED");
     }
   });
 
@@ -98,11 +100,14 @@ describe("un jeton qu'on ne peut pas modifier (bloc 2, étape 3)", () => {
     );
     const res = await call("/v1/orders", { token: otherAlg });
     expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("UNAUTHENTICATED");
   });
 
-  test("témoin : le même contenu signé avec la bonne clé est accepté", async () => {
+  test("témoin : le même contenu (rôle admin compris) signé avec la bonne clé est accepté", async () => {
+    // Même contenu que les faux jetons ci-dessus : si leur 401 venait du rôle
+    // admin et non de la signature, ce témoin tomberait aussi.
     const genuine = await sign(
-      { sub: w.userId, role: "client", iat: now(), exp: now() + 600 },
+      { sub: w.userId, role: "admin", iat: now(), exp: now() + 600 },
       TEST_AUTH.secret,
       "HS256",
     );

@@ -3,7 +3,8 @@
 # aucune capture ne montre ce mot de passe. Les captures qui montrent une connexion
 # utilisent un compte de preuve créé à la volée, au mot de passe jetable.
 ENV_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.env"
-DEMO_PASSWORD=$(grep '^DEMO_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)
+# `|| true` : une preuve qui n'utilise pas ce mot de passe tourne aussi sans lui.
+DEMO_PASSWORD=$(grep '^DEMO_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)
 
 # token_for <email> [<mot de passe>] : jeton d'accès, sans rien afficher.
 token_for() {
