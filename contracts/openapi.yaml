@@ -475,6 +475,9 @@ components:
           type: string
           minLength: 1
           maxLength: 50
+          # Au moins un caractère visible, aucun caractère de contrôle : un NUL
+          # (\u0000) passerait la validation puis ferait échouer PostgreSQL en 500.
+          pattern: "^(?=.*\\S)[^\\u0000-\\u001F\\u007F]+$"
         phone:
           type: string
           pattern: "^\\+[1-9][0-9]{6,14}$"

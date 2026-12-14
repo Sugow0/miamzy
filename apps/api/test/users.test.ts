@@ -72,3 +72,25 @@ describe("inscription (bloc 2, étape 1)", () => {
     expect(n).toBe(1);
   });
 });
+
+describe("inscription : entrées piégées (revue de la PR #14)", () => {
+  test("un prénom avec un caractère NUL : 422, jamais 500, aucun compte", async () => {
+    const res = await signUp({ firstName: "Ni\u0000na" });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details[0].field).toBe("firstName");
+    const [{ n }] = await sql`SELECT count(*)::int AS n FROM users`;
+    expect(n).toBe(0);
+  });
+
+  test("un prénom fait seulement d'espaces : 422", async () => {
+    const res = await signUp({ firstName: "   " });
+    expect(res.status).toBe(422);
+  });
+
+  test("la base refuse une adresse e-mail en majuscules, même hors de l'API", async () => {
+    const insert = async () =>
+      sql`INSERT INTO users (first_name, email, phone, password_hash)
+          VALUES ('Seed', 'Nina@Example.test', '+33600000002', 'x')`;
+    await expect(insert()).rejects.toThrow(/users_email_lowercase/);
+  });
+});
