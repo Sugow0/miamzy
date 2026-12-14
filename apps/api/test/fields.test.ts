@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   client,
+  createOrder,
   makeUser,
   makeWorld,
   resetDb,
@@ -112,5 +113,123 @@ describe("modifier son profil : seuls les champs prévus (bloc 2, étape 7)", ()
     });
     expect(res.status).toBe(200);
     expect((await userRow(courier.id)).role).toBe("courier");
+  });
+});
+
+describe("des valeurs permises, champ par champ (bloc 2, étape 7)", () => {
+  const ordersCount = async () =>
+    Number((await sql`SELECT count(*) AS n FROM orders`)[0].n);
+
+  test.each([
+    ["négative", -1, "doit être supérieur ou égal à 1"],
+    ["nulle", 0, "doit être supérieur ou égal à 1"],
+    ["trop grande", 100, "doit être inférieur ou égal à 99"],
+    ["décimale", 1.5, "doit être un nombre entier"],
+    ["en texte", "2", "doit être un nombre entier"],
+  ])(
+    "quantité %s : 422 et aucune commande créée",
+    async (_, quantity, issue) => {
+      const res = await createOrder(call, w, {
+        items: [{ dishId: w.dishA.id, quantity: quantity as number }],
+      });
+      expect(res.status).toBe(422);
+      expect(res.body.error.details).toContainEqual({
+        field: "items.0.quantity",
+        issue,
+      });
+      expect(await ordersCount()).toBe(0);
+    },
+  );
+
+  test("50 lignes : acceptée ; 51 lignes : 422", async () => {
+    const dishes = await sql`
+      INSERT INTO dishes (restaurant_id, name, price_cents)
+      SELECT ${w.restaurantId}, 'Plat ' || n, 100 FROM generate_series(1, 51) AS n
+      RETURNING id`;
+    const items = dishes.map((d: { id: string }) => ({
+      dishId: d.id,
+      quantity: 1,
+    }));
+
+    const tooMany = await createOrder(call, w, { items });
+    expect(tooMany.status).toBe(422);
+    expect(tooMany.body.error.details).toContainEqual({
+      field: "items",
+      issue: "au plus 50 éléments autorisés",
+    });
+    expect(await ordersCount()).toBe(0);
+
+    const fifty = await createOrder(call, w, { items: items.slice(0, 50) });
+    expect(fifty.status).toBe(201);
+    expect(fifty.body.totalCents).toBe(50 * 100);
+  });
+
+  test("un statut de commande qui n'existe pas : 422, statut inchangé", async () => {
+    const order = await createOrder(call, w);
+    const courier = await makeUser("courier", "Lou");
+    await sql`UPDATE orders SET courier_id = ${courier.id}, status = 'paid' WHERE id = ${order.body.id}`;
+
+    const res = await call(`/v1/orders/${order.body.id}`, {
+      method: "PATCH",
+      token: courier.token,
+      json: { status: "teleported" },
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details).toContainEqual({
+      field: "status",
+      issue: "valeur autorisée : delivered",
+    });
+    const [row] =
+      await sql`SELECT status FROM orders WHERE id = ${order.body.id}`;
+    expect(row.status).toBe("paid");
+  });
+
+  test.each([
+    ["moyen de paiement inconnu", { method: "cash" }, "method"],
+    ["moyen de paiement en majuscules", { method: "CARD" }, "method"],
+  ])("paiement, %s : 422", async (_, json, field) => {
+    const order = await createOrder(call, w);
+    const res = await call(`/v1/orders/${order.body.id}/payments`, {
+      json,
+      headers: { "idempotency-key": "cle-valeurs-0001" },
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details[0].field).toBe(field);
+  });
+
+  test.each([
+    ["code promo en minuscules", { promoCode: "bienvenue10" }, "promoCode"],
+    [
+      "restaurant qui n'est pas un UUID",
+      { restaurantId: "1 OR 1=1" },
+      "restaurantId",
+    ],
+    ["aucune ligne", { items: [] }, "items"],
+  ])("commande, %s : 422", async (_, override, field) => {
+    const res = await call("/v1/orders", {
+      json: {
+        restaurantId: w.restaurantId,
+        items: [{ dishId: w.dishA.id, quantity: 1 }],
+        ...override,
+      },
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details[0].field).toBe(field);
+  });
+
+  test.each([
+    ["prénom vide", { firstName: "" }],
+    ["prénom fait d'espaces", { firstName: "   " }],
+    ["prénom de 51 caractères", { firstName: "a".repeat(51) }],
+    ["prénom avec un caractère NUL", { firstName: "Léa\u0000" }],
+    ["téléphone hors format E.164", { phone: "0611223344" }],
+  ])("profil, %s : 422 et profil inchangé", async (_, json) => {
+    const [before] =
+      await sql`SELECT first_name, phone FROM users WHERE id = ${w.userId}`;
+    const res = await call(`/v1/users/${w.userId}`, { method: "PATCH", json });
+    expect(res.status).toBe(422);
+    const [after] =
+      await sql`SELECT first_name, phone FROM users WHERE id = ${w.userId}`;
+    expect(after).toEqual(before);
   });
 });

@@ -863,3 +863,34 @@ Avec D17, la chaîne complète pour une requête : limiteur → jeton (401) → 
 **Sabotages** (copies de sauvegarde, restaurées) : A, retirer `additionalProperties: false` de `UpdateUserRequest` → exactement les 5 tests « 422 » tombent ; le rôle reste pourtant `client` en base (seconde barrière : le handler ne lit pas `role`). B, retirer `AND id = $moi` de la requête → exactement le test « le profil d'un autre » tombe.
 
 **Limites :** un nouveau champ ajouté au schéma d'une requête est accepté dès qu'il est dans le contrat : la relecture du contrat en PR est le contrôle. Le téléphone n'est pas vérifié (pas de SMS de confirmation).
+
+## D31 – Les valeurs permises, champ par champ (bloc 2, étape 7)
+**Question de l'énoncé : pour chaque champ, quelles valeurs sont permises ?**
+
+**Choix :** chaque champ porte ses bornes **dans le contrat** (type exact, format, motif, minimum, maximum, liste de valeurs). Ajv les vérifie avant le handler, sans conversion de type sur les corps (`"2"` n'est pas `2`). Hors bornes : **422** `VALIDATION_FAILED`, avec le champ et ce qu'il faut corriger, en français.
+
+| Champ | Valeurs permises | Exemple refusé |
+|---|---|---|
+| `items[].quantity` | entier de 1 à 99 | `-1`, `0`, `100`, `1.5`, `"2"` |
+| `items` | 1 à **50** lignes (nouveau, 2.3.0), un plat différent par ligne (doublon → 422 `DUPLICATE_DISH`) | `[]`, 51 lignes |
+| `items[].dishId`, `restaurantId` | UUID ; le plat doit exister (422 `DISH_NOT_FOUND`) et appartenir au restaurant (422 `DISH_NOT_IN_RESTAURANT`) | `"1 OR 1=1"` |
+| `promoCode` | `^[A-Z0-9]{3,20}$` | `bienvenue10` |
+| `status` (livreur) | `delivered` seulement ; le passage doit partir de `paid` (sinon 409) | `teleported`, `cancelled` |
+| `method` (paiement) | `card` | `cash`, `CARD` |
+| `firstName` | 1 à 50 caractères, au moins un visible, aucun caractère de contrôle | `""`, `"   "`, 51 caractères, un NUL |
+| `phone` | E.164 : `^\+[1-9][0-9]{6,14}$` | `0611223344` |
+| `email` (inscription, connexion) | format e-mail, 254 caractères au plus, mis en minuscules | `pas-un-email` |
+| `password` | 12 à 128 caractères | 11 caractères |
+
+**La limite de 50 lignes** (choix du groupe) : sans elle, une commande de 100 000 lignes passait le contrat, puis une requête SQL `IN (...)` géante et autant d'insertions. 50 plats différents, chacun jusqu'à 99 exemplaires, couvrent toute commande de repas. C'est la seule **restriction** de la 2.3.0 : une requête jusque-là acceptée est refusée. Assumée, car aucune application n'envoie une telle commande, et le contrat le dit dans son historique.
+
+**Parce que :**
+- Une seule source pour les bornes : le contrat les documente pour le front et les impose au serveur. Pas de `if (quantity < 0)` dispersés, à oublier sur la prochaine route.
+- Les vérifications qui demandent la base (le plat existe, il est de ce restaurant, la transition de statut) restent dans le handler, avec un code d'erreur dédié.
+
+**Écarté :** convertir les types (`coerceTypes`) sur les corps : `"2"` deviendrait `2` et `"abc"` une erreur ailleurs ; un client doit envoyer le bon type (la conversion reste réservée à la query string, toujours du texte).
+
+**Vérifié** (`test/fields.test.ts`) : quantités `-1`, `0`, `100`, `1.5`, `"2"` → 422 sur `items.0.quantity`, aucune commande en base ; 50 lignes → 201 (total 50 × 1 €) ; 51 lignes → 422 « au plus 50 éléments autorisés », aucune commande ; statut `teleported` → 422 « valeur autorisée : delivered », statut resté `paid` ; `cash`, `CARD` → 422 ; code promo en minuscules, restaurant non UUID, liste vide → 422 ; prénom vide, en espaces, trop long, avec NUL, téléphone hors E.164 → 422, profil inchangé.
+**Sabotage** (copie de sauvegarde, restaurée) : retirer `maxItems: 50` du contrat → exactement le test « 50 lignes : acceptée ; 51 lignes : 422 » tombe.
+
+**Limites :** les bornes ne disent rien du sens (un prénom « aaaa » est valide). Un nombre très grand (`1e308`) est refusé par `maximum`, mais un corps JSON de plusieurs mégaoctets est lu avant d'être refusé : pas de limite de taille de corps (à ajouter si l'API est exposée).
