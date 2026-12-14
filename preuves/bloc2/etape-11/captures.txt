@@ -1,11 +1,11 @@
 # Bloc 2, étape 11 : les attaques du cours, rejouées par les tests
-commit a576460
+commit 151bcd3
 
 ### A. Une seule commande lance tous les tests, ceux du TP 1 compris
 $ bun run test -- --reporter=junit --reporter-outfile=<fichier temporaire>
  217 pass
  0 fail
-Ran 217 tests across 21 files. [6.65s]
+Ran 217 tests across 21 files. [7.38s]
 code de sortie : 0 (attendu : 0)
 
 Tests par fichier (réussis / total) :
@@ -36,37 +36,37 @@ Chaque test rejoue l'attaque, vérifie le code d'erreur, et exige une base ident
 avant et après (empreinte de toutes les tables). « ok » : l'attaque est refusée.
 
 témoin : l'empreinte voit une écriture
-  ok    une ligne de plus, dans n'importe quelle table, change l'empreinte
+  ok     une ligne de plus, dans n'importe quelle table, change l'empreinte
 
 règle 1 : l'identité se vérifie, le rôle ne se choisit pas (étapes 1 et 2)
-  ok    s'inscrire en se déclarant admin : 422, aucun compte créé
-  ok    deviner si un compte existe : même 401, même corps, compte connu ou non
+  ok     s'inscrire en se déclarant admin : 422, aucun compte créé
+  ok     deviner si un compte existe : même 401, même corps, compte connu ou non
 
 règle 2 : un jeton est signé, vérifié et expire (étapes 2 et 3)
-  ok    jeton non signé (alg "none") qui se dit admin : 401
-  ok    vrai jeton de client dont on réécrit le rôle en admin : 401
-  ok    jeton volé mais expiré : 401 TOKEN_EXPIRED
+  ok     jeton non signé (alg "none") qui se dit admin : 401
+  ok     vrai jeton de client dont on réécrit le rôle en admin : 401
+  ok     jeton volé mais expiré : 401 TOKEN_EXPIRED
 
 règle 3 : chacun ses données (étape 4)
-  ok    changer l'id dans l'URL pour lire, payer ou lire le profil d'un autre : 404
+  ok     changer l'id dans l'URL pour lire, payer ou lire le profil d'un autre : 404
 
 règle 4 : refus par défaut, chaque route dit à qui elle s'ouvre (étape 5)
-  ok    un client appelle la route admin, puis se déclare livreur : 403
+  ok     un client appelle la route admin, puis tente de passer une commande à « livrée » : 403
 
 règle 5 : limiter les essais de mot de passe (étape 6)
-  ok    6 mots de passe en série : 429 avec Retry-After, même le bon est refusé
+  ok     6 mots de passe en série : 429 avec Retry-After, même le bon est refusé
 
 règle 6 : le client n'envoie que les champs et valeurs prévus (étape 7)
-  ok    rôle admin glissé dans son profil, prix à 0, quantité négative, statut inventé : 422
+  ok     rôle admin glissé dans son profil, prix à 0, quantité négative, statut inventé : 422
 
 règle 7 : une requête SQL ne se construit jamais avec du texte reçu (étape 8)
-  ok    ' OR '1'='1 et DROP TABLE dans la recherche : 0 résultat, table intacte
+  ok     ' OR '1'='1 et DROP TABLE dans la recherche : 0 résultat, table intacte
 
 règle 8 : aucun secret dans le code (étape 9)
-  ok    un jeton signé avec une clé trouvée dans le dépôt n'ouvre pas une API configurée par .env
-  ok    une clé de signature courte ou absente : l'API refuse de démarrer
+  ok     la vraie API (src/index.ts), clé venue de l'environnement : un jeton signé avec une clé du dépôt est refusé
+  ok     la vraie API sans clé, ou avec une clé courte : elle refuse de démarrer
 
 règle 9 : un jeton limité au strict nécessaire (étape 10)
-  ok    jeton partenaire : écrire 403, autre restaurant 404, révoqué 401
+  ok     jeton partenaire : écrire 403, autre restaurant 404, révoqué 401
 
 attaques rejouées : 13 sur 9 règles (au moins 6 demandées), refusées comme attendu : 13 (attendu : toutes)
