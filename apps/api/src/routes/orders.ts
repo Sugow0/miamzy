@@ -1,6 +1,7 @@
 import type { SQL } from "bun";
 import { Hono } from "hono";
 import type { components } from "../api";
+import type { Auth } from "../auth";
 import { ApiError, notFound } from "../errors";
 import { type Env, operation, readBody } from "../http";
 import { discountFor } from "../pricing";
@@ -91,10 +92,42 @@ async function withItems(sql: SQL, rows: OrderRow[]): Promise<Order[]> {
   return rows.map((r) => toOrder(r, byOrder.get(r.id) ?? []));
 }
 
-export async function fetchOrder(sql: SQL, id: string): Promise<Order | null> {
+/**
+ * Les commandes « à lui » selon le rôle (D23) : un client voit celles qu'il a
+ * passées, un livreur celles qu'il livre, un admin celles qu'il a passées (la
+ * liste de tout est une route à part). Condition SQL, jamais un filtrage après
+ * coup : la base ne renvoie pas ce que l'appelant ne doit pas voir.
+ */
+function ownOrders(sql: SQL, auth: Auth) {
+  switch (auth.role) {
+    case "courier":
+      return sql`courier_id = ${auth.userId}`;
+    case "client":
+    case "admin":
+      return sql`user_id = ${auth.userId}`;
+    default: {
+      // Un rôle ajouté à ROLES sans être traité ici casse la compilation.
+      const unhandled: never = auth.role;
+      throw new Error(`Rôle non traité : ${unhandled}`);
+    }
+  }
+}
+
+/** Une commande donnée : en plus des siennes, l'admin les voit toutes. */
+function visibleOrder(sql: SQL, auth: Auth) {
+  return auth.role === "admin" ? sql`true` : ownOrders(sql, auth);
+}
+
+export async function fetchOrder(
+  sql: SQL,
+  id: string,
+  // Obligatoire : oublier l'appelant ne doit pas pouvoir ouvrir toutes les commandes.
+  auth: Auth,
+): Promise<Order | null> {
   const rows: OrderRow[] = await sql`
     SELECT id, user_id, restaurant_id, status, total_cents, discount_cents, promo_code, currency, created_at
-    FROM orders WHERE id = ${id}`;
+    FROM orders
+    WHERE id = ${id} AND ${visibleOrder(sql, auth)}`;
   return (await withItems(sql, rows))[0] ?? null;
 }
 
@@ -103,10 +136,10 @@ export function ordersRoutes(sql: SQL) {
 
   app.get(
     "/",
-    operation<{ limit: number; cursor?: string; userId?: string }>(
+    operation<{ limit: number; cursor?: string }>(
       "listOrders",
-      async (c, params) => {
-        const { limit, userId } = params;
+      async (c, params, auth) => {
+        const { limit } = params;
         const after = params.cursor ? decodeCursor(params.cursor) : null;
         // On lit limit + 1 lignes : la ligne en trop dit s'il existe une page suivante.
         const rows: OrderRow[] = await sql`
@@ -114,7 +147,8 @@ export function ordersRoutes(sql: SQL) {
           FROM orders
           WHERE true
           ${after ? sql`AND id < ${after}` : sql``}
-          ${userId ? sql`AND user_id = ${userId}` : sql``}
+          -- L'identité vient du jeton vérifié, jamais d'un paramètre de la requête.
+          AND ${ownOrders(sql, auth)}
           ORDER BY id DESC
           LIMIT ${limit + 1}`;
         const hasMore = rows.length > limit;
@@ -131,8 +165,8 @@ export function ordersRoutes(sql: SQL) {
 
   app.get(
     "/:id",
-    operation<{ id: string }>("getOrder", async (c, { id }) => {
-      const order = await fetchOrder(sql, id);
+    operation<{ id: string }>("getOrder", async (c, { id }, auth) => {
+      const order = await fetchOrder(sql, id, auth);
       if (!order) {
         throw notFound(
           "ORDER_NOT_FOUND",
@@ -266,7 +300,7 @@ export function ordersRoutes(sql: SQL) {
         return created.id as string;
       });
 
-      const order = (await fetchOrder(sql, orderId)) as Order;
+      const order = (await fetchOrder(sql, orderId, auth)) as Order;
       c.header("Location", `/v1/orders/${order.id}`);
       return c.json(order, 201);
     }),

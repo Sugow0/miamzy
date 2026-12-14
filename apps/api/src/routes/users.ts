@@ -50,10 +50,13 @@ export function usersRoutes(sql: SQL) {
 
   app.get(
     "/:id",
-    operation<{ id: string }>("getUser", async (c, { id }) => {
+    operation<{ id: string }>("getUser", async (c, { id }, auth) => {
       // Liste blanche de colonnes : email, téléphone et hash ne sont jamais lus.
+      // Son propre profil, ou tous pour un admin : le profil d'un autre est
+      // introuvable, exactement comme un compte qui n'existe pas (404, D24).
       const [row]: UserRow[] = await sql`
-        SELECT id, first_name, created_at FROM users WHERE id = ${id}`;
+        SELECT id, first_name, created_at FROM users
+        WHERE id = ${id} ${auth.role === "admin" ? sql`` : sql`AND id = ${auth.userId}`}`;
       if (!row) {
         throw notFound(
           "USER_NOT_FOUND",

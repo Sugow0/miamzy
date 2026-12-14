@@ -41,7 +41,6 @@ describe("profil sans fuite (étape 5)", () => {
       (await call(`/v1/users/${w.userId}`)).text,
       (await call(`/v1/orders/${orderId}`)).text,
       (await call("/v1/orders?limit=100")).text,
-      (await call(`/v1/orders?userId=${w.userId}`)).text,
     ].join("\n");
 
     for (const secret of Object.values(SECRETS))

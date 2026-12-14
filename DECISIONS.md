@@ -578,3 +578,94 @@ payload = await verify(token, config.secret, ALG); // ALG = "HS256"
 **Preuve de l'étape 3** (`preuves/bloc2/etape-3/`, rejouable) : à partir du vrai jeton de `client1` (témoin : 200), trois jetons forgés contre l'API qui tourne : rôle réécrit en `admin` avec la signature d'origine → 401 ; `alg: none` sans signature → 401 ; même contenu signé avec une autre clé → 401. Les jetons affichés sont ceux d'un compte de démo local et expirent 15 minutes après la capture.
 
 **Erreur de la première capture :** le contenu forgé finissait par un saut de ligne ajouté par `jq` avant l'encodage base64. Le refus restait juste (la signature ne correspond pas dans tous les cas), mais le jeton montré n'était pas celui qu'un attaquant fabriquerait. Corrigé (`jq -j`), capture rejouée.
+
+## D22 – L'identité des requêtes vient du jeton (bloc 2, étape 4)
+**Question de l'énoncé : d'où vient l'identité du client dans vos requêtes à la base ?**
+
+**Choix :** **uniquement du jeton vérifié** (`auth.userId`, D17), jamais de l'URL, d'un paramètre ou du corps. La liste des commandes filtre `AND user_id = ${auth.userId}` ; le paramètre `?userId=` est **supprimé** du contrat (2.0.0, complété avant toute publication). Un `?userId=` encore envoyé est un paramètre inconnu, sans effet : la liste reste celle de l'appelant.
+
+**Parce que :** c'est la correction du cas 1 du cours. Quand l'identité vient de l'URL (`/v1/bulletins/2088`, `?userId=…`), changer un chiffre suffit à lire les données d'un autre. Le jeton, lui, est signé par le serveur : l'appelant ne peut pas choisir l'identité qu'il contient (étape 3).
+
+**Où l'identité est lue :** `operation()` passe `auth` (jeton vérifié) à chaque handler privé. Aucune route n'a d'autre source d'identité :
+
+| Route | Identité utilisée |
+|---|---|
+| `GET /v1/orders` | `user_id = auth.userId` (ce commit) |
+| `POST /v1/orders` | `user_id = auth.userId` à l'insertion (D17) |
+| `GET /v1/orders/{id}`, paiement, profil | l'`id` de l'URL désigne la ressource, `auth` décide si on la montre (D24) |
+
+**Écarté :**
+- Garder `?userId=` en le comparant au jeton (403 s'il diffère) : un paramètre qui ne peut avoir qu'une seule valeur valide est inutile, et chaque comparaison est une occasion d'oublier.
+- Rejeter `?userId=` en 400 : les paramètres de requête inconnus ne sont validés nulle part dans l'API (limite déjà présente au TP 1). L'ignorer est sans danger puisqu'il n'est plus lu.
+
+**Vérifié** (`test/ownership.test.ts`) : Léa (2 commandes) et Bob (1) dans le même restaurant : la liste de Léa contient ses 2 commandes et rien d'autre, celle de Bob sa seule commande ; `?userId=<Bob>` envoyé par Léa ne renvoie aucune commande de Bob.
+
+**Limite assumée :** un paramètre de requête inconnu est ignoré en silence, alors qu'un champ inconnu du corps est refusé (422). Asymétrie héritée du TP 1.
+
+## D23 – Ce que voient un livreur et un admin (bloc 2, étape 4)
+**Question de l'énoncé : que voit un livreur ? Un admin ?**
+
+**Choix :** une colonne `orders.courier_id` (nullable, clé étrangère vers `users`, `ON DELETE RESTRICT`, index `(courier_id, id DESC)`) dit qui livre la commande. Le choix de ce qu'on voit est une **condition SQL** selon le rôle du jeton, dans `src/routes/orders.ts` :
+
+| Rôle | Liste `GET /v1/orders` | Une commande `GET /v1/orders/{id}` |
+|---|---|---|
+| `client` | `user_id = moi` | `user_id = moi` |
+| `courier` | `courier_id = moi` | `courier_id = moi` |
+| `admin` | `user_id = moi` (aucune) | toutes |
+
+L'admin **lit** toute commande mais sa liste reste la sienne : la liste de toutes les commandes est une route réservée, distincte (étape 5). Ainsi, une même route ne renvoie jamais « tout » selon un `if` sur le rôle caché au milieu d'une requête de liste.
+
+**Parce que :**
+- Filtrer dans la requête (`WHERE … AND courier_id = $moi`), pas après coup en mémoire : la base ne renvoie pas ce que l'appelant ne doit pas voir, la pagination reste juste (une page de 20 contient 20 commandes visibles), et rien ne peut « fuir » par un oubli de filtre en JavaScript.
+- Une colonne plutôt qu'une table de livraisons (choix du groupe) : une commande a au plus un livreur, et l'étape 5 a seulement besoin de savoir qui peut la marquer livrée.
+- `ON DELETE RESTRICT` écrit explicitement : pour une relation optionnelle, Prisma met `SET NULL` par défaut, ce qui ferait disparaître en silence le livreur d'une commande livrée (piège déjà vu au TP 1 avec les codes promo).
+
+**Seed :** le livreur de démo livre une commande payée sur 5 (1 000 commandes, choix déterministe `n % 5 = 0`). Hasard de l'arithmétique modulo : il livre les 25 commandes de `client1` et aucune de `client2`. C'est pratique pour la preuve (le livreur voit les commandes de l'un, pas de l'autre), mais ce n'est pas une répartition réaliste.
+
+**Écarté :**
+- Table `deliveries` (commande, livreur, dates) : historique des affectations, mais une jointure de plus pour chaque contrôle d'accès, sans besoin dans le TP.
+- `GET /v1/orders` qui renvoie tout pour l'admin : la même route aurait deux comportements selon le rôle, et un bug sur le rôle ouvrirait toutes les commandes à un client.
+
+**Migration :** `20261213214401_order_courier`, additive (colonne nullable, index, clé étrangère). `db:drift` : « No difference detected ».
+
+**Vérifié** (`test/ownership.test.ts`) : le livreur affecté à une commande de Léa la voit seule dans sa liste, la lit (200), et la commande de Bob lui répond 404 ; l'admin lit la commande de Bob (200) et sa liste est vide.
+
+**Revue de code de la PR #17 (corrections avant fusion) :** `fetchOrder` exige l'appelant (`auth` obligatoire) : un oubli ne peut plus ouvrir toutes les commandes sans erreur de typage. `ownOrders` traite chaque rôle explicitement (`switch` exhaustif) : un rôle ajouté sans être traité casse la compilation au lieu de tomber par défaut sur le filtre client. Le script de preuve n'utilise plus `date +%N` (absent sur macOS : clés d'idempotence identiques dans la même seconde) et complète le base64 du jeton à la bonne longueur ; preuve rejouée. Constaté, déjà dans les limites de D24 : la clé d'idempotence unique pour toute l'API.
+
+**Limites assumées :**
+- La base ne vérifie pas que `courier_id` désigne bien un compte de rôle `courier` (une contrainte `CHECK` ne peut pas lire une autre table) : c'est le seed, seul à affecter des livreurs, qui le garantit.
+- Aucune route n'affecte un livreur : c'est le seed. Une vraie application aurait un écran de dispatch.
+
+## D24 – La ressource d'un autre : 404, pas 403 (bloc 2, étape 4)
+**Question de l'énoncé : 404 ou 403 quand la commande est à quelqu'un d'autre ? Justifiez.**
+
+**Choix (du groupe) : 404**, avec **exactement le même corps** que pour une ressource qui n'existe pas (`ORDER_NOT_FOUND`, `USER_NOT_FOUND`). Appliqué aux trois accès par identifiant :
+
+| Accès | Condition SQL ajoutée | Sinon |
+|---|---|---|
+| `GET /v1/orders/{id}` | visible selon le rôle (D23) | 404 `ORDER_NOT_FOUND` |
+| `POST /v1/orders/{id}/payments` | `user_id = moi` (seul le client de la commande la paie), dans le `SELECT … FOR UPDATE` | 404 `ORDER_NOT_FOUND`, rien n'est écrit |
+| `GET /v1/users/{id}` | `id = moi`, sauf pour un admin | 404 `USER_NOT_FOUND` |
+
+**Parce que :**
+- Un 403 dit « cette commande existe, mais elle n'est pas à vous ». C'est une information : un attaquant qui essaie des identifiants apprend lesquels existent (combien de commandes, à quel rythme). Le 404 ne lui apprend rien de plus que s'il avait tapé n'importe quoi.
+- Du point de vue de l'appelant, c'est vrai : dans **son** périmètre, cette commande n'existe pas.
+- La condition est **dans la requête** (`WHERE id = $1 AND user_id = $moi`), pas un `if` après lecture : il n'y a qu'un seul chemin pour « introuvable », donc une seule réponse possible, impossible de répondre différemment par mégarde.
+
+**Où le 403 reste juste :** pour une **route** réservée à un rôle (étape 5). Le client sait déjà que la route admin existe (elle est dans le contrat public) ; lui répondre 403 « réservé à l'admin » ne révèle rien.
+
+**Écarté :** 403 sur la ressource d'un autre (plus explicite pour le client honnête, mais révèle l'existence) ; un `if (order.user_id !== moi)` après lecture (deux chemins, deux réponses possibles).
+
+**Vérifié** (`test/ownership.test.ts`, 4 tests) :
+- commande de Bob lue par Léa : 404, corps **identique au caractère près** à celui d'une commande inexistante, sans l'id de Bob ;
+- profil de Bob lu par Léa : 404, corps identique à un compte inexistant ; témoin : son propre profil → 200 ;
+- Léa paie la commande de Bob : 404, **0 paiement** en base, la commande reste `pending` ; témoin : Bob la paie → 201 ;
+- l'admin lit le profil de Bob → 200.
+
+**Sabotage** (fait à la main) : retirer `AND user_id = …` du paiement → 1 test rouge sur 80, exactement « payer la commande d'un autre ». **Erreur commise pendant ce sabotage :** la restauration par `git checkout` a remis le fichier dans l'état du dernier commit et effacé la modification de cette question, pas encore commitée. Repérée tout de suite (`git status`), réappliquée, tests de nouveau verts. Pour la suite, les sabotages se font sur une copie de sauvegarde, comme le fera le script de l'étape 11.
+
+**Limites assumées :**
+- La clé d'idempotence est unique pour **toute** l'API : si Léa réutilise une clé que Bob a déjà employée, elle reçoit `409 IDEMPOTENCY_KEY_REUSED` (« déjà servi pour une autre commande »), ce qui révèle qu'un autre compte l'a utilisée. Sans danger pratique tant que les clés sont aléatoires (UUID), mais à corriger en rendant la clé unique par client.
+- Le 404 rend le diagnostic plus difficile pour un client honnête qui se trompe de compte.
+
+**Preuve de l'étape 4** (`preuves/bloc2/etape-4/`, rejouable sur une base fraîchement seedée) : les mêmes requêtes avec `client1` et `client2`, côte à côte : chacun liste ses 25 commandes (1 seul client distinct), lit sa commande et son profil (200) et reçoit 404 pour ceux de l'autre ; `client2` lisant la commande de `client1` reçoit le même corps qu'une commande inexistante ; `client1` paie la commande en attente de `client2` → 404, 0 paiement, toujours `pending` ; témoin : `client2` la paie → 201, `paid`. Livreur : ses livraisons seulement (404 sur une commande qu'il ne livre pas) ; admin : liste vide, mais lit toute commande et tout profil. Limite d'affichage : `printf` aligne en octets, les lettres accentuées décalent la colonne d'un caractère.
