@@ -120,6 +120,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/restaurants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chercher des restaurants par nom
+         * @description Restaurants dont le nom CONTIENT `q`, sans tenir compte de la casse
+         *     (`piz` trouve « Pizza Napoli »). Les accents comptent (`creperie` ne
+         *     trouve pas « Crêperie »). `%`, `_` et `\` sont des caractères comme les
+         *     autres : `q=%` cherche un nom qui contient le signe pour cent, il ne
+         *     renvoie pas toute la table. 20 résultats au plus, triés par nom ; aucun
+         *     résultat donne 200 avec une liste vide.
+         */
+        get: operations["searchRestaurants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tokens": {
         parameters: {
             query?: never;
@@ -248,6 +273,14 @@ export interface components {
             data: components["schemas"]["Order"][];
             /** @description Curseur de la page suivante, `null` s'il n'y en a pas. */
             nextCursor: string | null;
+        };
+        Restaurant: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        RestaurantList: {
+            data: components["schemas"]["Restaurant"][];
         };
         /** @description Le client de la commande est celui du jeton (2.0.0) : aucun champ `userId`, un `userId` envoyé est refusé en 422. */
         CreateOrderRequest: {
@@ -667,6 +700,32 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    searchRestaurants: {
+        parameters: {
+            query: {
+                /** @description Texte cherché dans le nom, 2 à 50 caractères (sinon 400). */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Les restaurants trouvés (liste vide si aucun). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestaurantList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooManyRequests"];
         };
     };
