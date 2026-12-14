@@ -93,14 +93,24 @@ async function withItems(sql: SQL, rows: OrderRow[]): Promise<Order[]> {
 }
 
 /**
- * Les commandes « à lui » selon le rôle (tableau D14) : un client voit celles
- * qu'il a passées, un livreur celles qu'il livre. Condition SQL, jamais un
- * filtrage après coup : la base ne renvoie pas ce que l'appelant ne doit pas voir.
+ * Les commandes « à lui » selon le rôle (D23) : un client voit celles qu'il a
+ * passées, un livreur celles qu'il livre, un admin celles qu'il a passées (la
+ * liste de tout est une route à part). Condition SQL, jamais un filtrage après
+ * coup : la base ne renvoie pas ce que l'appelant ne doit pas voir.
  */
 function ownOrders(sql: SQL, auth: Auth) {
-  return auth.role === "courier"
-    ? sql`courier_id = ${auth.userId}`
-    : sql`user_id = ${auth.userId}`;
+  switch (auth.role) {
+    case "courier":
+      return sql`courier_id = ${auth.userId}`;
+    case "client":
+    case "admin":
+      return sql`user_id = ${auth.userId}`;
+    default: {
+      // Un rôle ajouté à ROLES sans être traité ici casse la compilation.
+      const unhandled: never = auth.role;
+      throw new Error(`Rôle non traité : ${unhandled}`);
+    }
+  }
 }
 
 /** Une commande donnée : en plus des siennes, l'admin les voit toutes. */
@@ -111,12 +121,13 @@ function visibleOrder(sql: SQL, auth: Auth) {
 export async function fetchOrder(
   sql: SQL,
   id: string,
-  auth?: Auth,
+  // Obligatoire : oublier l'appelant ne doit pas pouvoir ouvrir toutes les commandes.
+  auth: Auth,
 ): Promise<Order | null> {
   const rows: OrderRow[] = await sql`
     SELECT id, user_id, restaurant_id, status, total_cents, discount_cents, promo_code, currency, created_at
     FROM orders
-    WHERE id = ${id} ${auth ? sql`AND ${visibleOrder(sql, auth)}` : sql``}`;
+    WHERE id = ${id} AND ${visibleOrder(sql, auth)}`;
   return (await withItems(sql, rows))[0] ?? null;
 }
 
@@ -289,7 +300,7 @@ export function ordersRoutes(sql: SQL) {
         return created.id as string;
       });
 
-      const order = (await fetchOrder(sql, orderId)) as Order;
+      const order = (await fetchOrder(sql, orderId, auth)) as Order;
       c.header("Location", `/v1/orders/${order.id}`);
       return c.json(order, 201);
     }),

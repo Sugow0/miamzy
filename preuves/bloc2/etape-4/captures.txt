@@ -1,9 +1,9 @@
 # Bloc 2, étape 4 : chacun ses commandes
 
-client1 = 01a2715f-77d3-7c89-b6a9-5a46c1560c7a
-client2 = 01a2715f-77d3-7f08-ad79-68ec07d24733
-commande de client1 (O1) = 01a2671d-1b51-7d32-9090-068f801754f4
-commande en attente de client2 (O2) = 01a26251-8bb9-7aee-90cf-158bb29df576
+client1 = 01a271df-6864-7e24-9949-7d7278a3a476
+client2 = 01a271df-6865-70b3-80ea-ac2a002219a4
+commande de client1 (O1) = 01a2679d-0be2-77e5-9e3b-1878118a2a32
+commande en attente de client2 (O2) = 01a262d1-7c4a-75f8-94a8-cd0e6d44c97f
 
 ### A. Les mêmes requêtes avec chacun, côte à côte
 requête                           | avec le jeton de client1     | avec le jeton de client2    
@@ -16,10 +16,10 @@ GET /v1/users/client2              | 404                          | 200
 POST /v1/orders/O2/payments        | 404 (pas à lui)             | (voir C)                    
 
 ### B. client2 lit la commande de client1 : 404, même corps qu'une commande inexistante
-$ curl -si http://localhost:3100/v1/orders/01a2671d-1b51-7d32-9090-068f801754f4 -H Authorization: Bearer <jeton de client2>
+$ curl -si http://localhost:3100/v1/orders/01a2679d-0be2-77e5-9e3b-1878118a2a32 -H Authorization: Bearer <jeton de client2>
 HTTP/1.1 404 Not Found
 Content-Type: application/json
-Date: Sun, 13 Dec 2026 21:46:51 GMT
+Date: Mon, 14 Dec 2026 00:06:38 GMT
 Content-Length: 103
 
 {

@@ -6,12 +6,13 @@ cd "$(dirname "$0")/../.."; source ./lib.sh; source ./bloc2/lib.sh
 
 T1=$(token_for client1@miamzy.test); T2=$(token_for client2@miamzy.test)
 TC=$(token_for livreur@miamzy.test); TA=$(token_for admin@miamzy.test)
-me() { base64 -d <<<"$(cut -d. -f2 <<<"$1" | tr '_-' '/+')==" 2>/dev/null | jq -r .sub; }
+# Contenu du jeton : base64url sans « = », on complète au multiple de 4 avant de décoder.
+me() { local p; p=$(cut -d. -f2 <<<"$1" | tr '_-' '/+'); while (( ${#p} % 4 )); do p+='='; done; base64 -d <<<"$p" | jq -r .sub; }
 U1=$(me "$T1"); U2=$(me "$T2")
 O1=$(curl -s -H "Authorization: Bearer $T1" "$API/v1/orders?limit=1" | jq -r '.data[0].id')
 O2=$(curl -s -H "Authorization: Bearer $T2" "$API/v1/orders?limit=100" | jq -r '[.data[] | select(.status == "pending")][0].id')
 code() { local t=$1; shift; curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $t" "$@"; }
-pay() { code "$1" -X POST "$API/v1/orders/$2/payments" -H "$J" -H "Idempotency-Key: preuve-etape4-$(date +%s%N)" -d '{"method":"card"}'; }
+pay() { code "$1" -X POST "$API/v1/orders/$2/payments" -H "$J" -H "Idempotency-Key: preuve-etape4-$(uuidgen)" -d '{"method":"card"}'; }
 list() { curl -s -H "Authorization: Bearer $1" "$API/v1/orders?limit=100" | jq -r '"\(.data | length) commandes / \([.data[].userId] | unique | length) client(s)"'; }
 
 echo "# Bloc 2, étape 4 : chacun ses commandes"

@@ -630,6 +630,8 @@ L'admin **lit** toute commande mais sa liste reste la sienne : la liste de toute
 
 **Vérifié** (`test/ownership.test.ts`) : le livreur affecté à une commande de Léa la voit seule dans sa liste, la lit (200), et la commande de Bob lui répond 404 ; l'admin lit la commande de Bob (200) et sa liste est vide.
 
+**Revue de code de la PR #17 (corrections avant fusion) :** `fetchOrder` exige l'appelant (`auth` obligatoire) : un oubli ne peut plus ouvrir toutes les commandes sans erreur de typage. `ownOrders` traite chaque rôle explicitement (`switch` exhaustif) : un rôle ajouté sans être traité casse la compilation au lieu de tomber par défaut sur le filtre client. Le script de preuve n'utilise plus `date +%N` (absent sur macOS : clés d'idempotence identiques dans la même seconde) et complète le base64 du jeton à la bonne longueur ; preuve rejouée. Constaté, déjà dans les limites de D24 : la clé d'idempotence unique pour toute l'API.
+
 **Limites assumées :**
 - La base ne vérifie pas que `courier_id` désigne bien un compte de rôle `courier` (une contrainte `CHECK` ne peut pas lire une autre table) : c'est le seed, seul à affecter des livreurs, qui le garantit.
 - Aucune route n'affecte un livreur : c'est le seed. Une vraie application aurait un écran de dispatch.
