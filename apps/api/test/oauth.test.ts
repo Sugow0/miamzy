@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { decode, sign } from "hono/jwt";
 import { DELEGATE_TTL_SECONDS } from "../src/auth";
@@ -9,6 +10,7 @@ import {
   grantWithCode,
   redirectUriProblem,
   registerClient,
+  revokeClient,
 } from "../src/oauth";
 import { issuePartner } from "../src/partners";
 import { hashPassword } from "../src/passwords";
@@ -1047,7 +1049,9 @@ describe("retirer son accord (D42)", () => {
     });
     const spied = client(makeApp({}, spy));
     const readsGrants = () =>
-      queries.filter((q) => /FROM oauth_grants\s+WHERE id =/.test(q)).length;
+      queries.filter((q) =>
+        /FROM oauth_grants g JOIN oauth_clients c[\s\S]*WHERE g\.id =/.test(q),
+      ).length;
 
     expect((await spied(`/v1/users/${w.userId}`)).status).toBe(200);
     expect(queries.length).toBeGreaterThan(0);
@@ -1057,5 +1061,114 @@ describe("retirer son accord (D42)", () => {
     await spied(`/v1/users/${w.userId}/orders`, { token });
     await spied(`/v1/users/${w.userId}/orders`, { token });
     expect(readsGrants()).toBe(2);
+  });
+
+  describe("désactiver une application (revue de la PR #27)", () => {
+    test("ses jetons sont refusés dès la requête suivante (401 TOKEN_REVOKED), ceux de l'autre application non, et elle sort de la liste", async () => {
+      const statsToken = await delegateToken();
+      const otherAppToken = await otherToken();
+      expect((await readOrders(statsToken)).status).toBe(200);
+
+      expect(await revokeClient(sql, stats.clientId)).toBe("revoked");
+      const refused = await readOrders(statsToken);
+      expect(refused.status).toBe(401);
+      expect(refused.body.error.code).toBe("TOKEN_REVOKED");
+      expect((await readOrders(otherAppToken)).status).toBe(200);
+      const list = await call(`/v1/users/${w.userId}/grants`);
+      expect(list.body.data.map((g: { appName: string }) => g.appName)).toEqual(
+        ["Autre App"],
+      );
+      // Les accords des clients ne sont pas modifiés : seule l'application l'est.
+      expect(
+        await sql`SELECT revoked_at FROM oauth_grants WHERE id = ${grantOf(statsToken)}`,
+      ).toEqual([{ revoked_at: null }]);
+    });
+
+    test("sa page : erreur 400 sans redirection, ni à l'affichage ni à l'envoi, aucun accord créé", async () => {
+      await revokeClient(sql, stats.clientId);
+      const page = await send(pageUrl());
+      const submit = await consent();
+      for (const res of [page, submit]) {
+        expect(res.status).toBe(400);
+        expect(res.headers.get("location")).toBeNull();
+        expect(res.headers.get("content-type")).toStartWith("text/html");
+        expect(res.text).not.toContain("Stats Repas");
+      }
+      expect(await count("oauth_grants")).toBe(0);
+    });
+
+    test("son échange de code : 400 INVALID_CLIENT, par le formulaire comme par l'en-tête Basic, même avec un code encore valable", async () => {
+      const code = await authorize();
+      await revokeClient(sql, stats.clientId);
+      const viaForm = await exchange({ code });
+      const basic = `Basic ${Buffer.from(`${stats.clientId}:${stats.clientSecret}`).toString("base64")}`;
+      const init = formBody({
+        grant_type: "authorization_code",
+        redirect_uri: REDIRECT,
+        code,
+      });
+      const headers = new Headers(init.headers);
+      headers.set("authorization", basic);
+      const viaHeader = await send("/v1/oauth/token", { ...init, headers });
+      for (const res of [viaForm, viaHeader]) {
+        expect(res.status).toBe(400);
+        expect(json(res).error.code).toBe("INVALID_CLIENT");
+      }
+      // Même réponse qu'une application inconnue : rien n'indique laquelle.
+      expect(viaForm.text).toBe(
+        (await exchange({ code, client_id: UNKNOWN })).text,
+      );
+    });
+
+    test("deux fois : « déjà désactivée », la date de la première est gardée ; inconnue : « unknown »", async () => {
+      expect(await revokeClient(sql, stats.clientId)).toBe("revoked");
+      const [{ revoked_at: first }] =
+        await sql`SELECT revoked_at FROM oauth_clients WHERE id = ${stats.clientId}`;
+      expect(await revokeClient(sql, stats.clientId)).toBe("already_revoked");
+      const [{ revoked_at: second }] =
+        await sql`SELECT revoked_at FROM oauth_clients WHERE id = ${stats.clientId}`;
+      expect(first).not.toBeNull();
+      expect(second).toEqual(first);
+      expect(await revokeClient(sql, UNKNOWN)).toBe("unknown");
+      const before = async () =>
+        sql`UPDATE oauth_clients SET revoked_at = created_at - interval '1 second' WHERE id = ${other.clientId}`;
+      await expect(before()).rejects.toThrow(
+        "oauth_clients_revoked_after_created",
+      );
+    });
+
+    test("le script oauth:revoke : 2 si l'usage est faux, 1 si l'application est inconnue, 0 sinon", () => {
+      const run = (...args: string[]) => {
+        const proc = Bun.spawnSync(
+          [process.execPath, "scripts/oauth-revoke.ts", ...args],
+          {
+            cwd: join(import.meta.dir, ".."),
+            env: {
+              PATH: process.env.PATH ?? "",
+              DATABASE_URL: process.env.TEST_DATABASE_URL ?? "",
+            },
+          },
+        );
+        return {
+          exitCode: proc.exitCode,
+          stdout: proc.stdout.toString(),
+          stderr: proc.stderr.toString(),
+        };
+      };
+      for (const bad of [[], ["pas-un-uuid"]]) {
+        const res = run(...bad);
+        expect(res.exitCode).toBe(2);
+        expect(res.stderr).toContain("usage : bun run oauth:revoke");
+      }
+      const unknown = run(UNKNOWN);
+      expect(unknown.exitCode).toBe(1);
+      expect(unknown.stderr).toContain("Aucune application");
+      const ok = run(stats.clientId);
+      expect(ok.exitCode).toBe(0);
+      expect(ok.stdout).toContain("désactivée");
+      const again = run(stats.clientId);
+      expect(again.exitCode).toBe(0);
+      expect(again.stdout).toContain("déjà désactivée");
+    });
   });
 });

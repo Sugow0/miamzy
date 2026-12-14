@@ -85,8 +85,10 @@ export async function findClient(
   sql: SQL,
   clientId: string,
 ): Promise<OauthClient | null> {
+  // Une application désactivée (`oauth:revoke`) n'existe plus pour la page.
   const [row] = await sql`
-    SELECT id, name, redirect_uri FROM oauth_clients WHERE id = ${clientId}`;
+    SELECT id, name, redirect_uri FROM oauth_clients
+    WHERE id = ${clientId} AND revoked_at IS NULL`;
   return row
     ? { id: row.id, name: row.name, redirectUri: row.redirect_uri }
     : null;
@@ -149,7 +151,7 @@ export async function authenticateClient(
 ): Promise<OauthClient | null> {
   const [row] = await sql`
     SELECT id, name, redirect_uri, secret_hash FROM oauth_clients
-    WHERE id = ${clientId}`;
+    WHERE id = ${clientId} AND revoked_at IS NULL`;
   const ok = await passwordMatches(
     secret,
     row ? row.secret_hash : await DECOY_HASH,
@@ -235,8 +237,9 @@ export async function redeemCode(
 }
 
 /**
- * Vrai si l'accord existe, appartient bien à ce client et n'a pas été retiré.
- * Relu à CHAQUE requête d'un jeton délégué (D42), comme la ligne `partners` (D39).
+ * Vrai si l'accord existe, appartient bien à ce client, n'a pas été retiré, et
+ * si l'application n'a pas été désactivée (`oauth:revoke`). Relu à CHAQUE requête
+ * d'un jeton délégué (D42), comme la ligne `partners` (D39).
  */
 export async function grantIsActive(
   sql: SQL,
@@ -244,8 +247,9 @@ export async function grantIsActive(
   userId: string,
 ): Promise<boolean> {
   const [row] = await sql`
-    SELECT 1 FROM oauth_grants
-    WHERE id = ${grantId} AND user_id = ${userId} AND revoked_at IS NULL`;
+    SELECT 1 FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
+    WHERE g.id = ${grantId} AND g.user_id = ${userId}
+      AND g.revoked_at IS NULL AND c.revoked_at IS NULL`;
   return row !== undefined;
 }
 
@@ -256,12 +260,19 @@ export type GrantRow = {
   created_at: Date;
 };
 
-/** Les accords ACTIFS d'un client, du plus récent au plus ancien, 100 au plus (D42). */
+/**
+ * Les accords ACTIFS d'un client, du plus récent au plus ancien (D42) : un par
+ * application au plus (`grantWithCode` réutilise l'accord actif), et rien pour une
+ * application désactivée, dont les jetons sont de toute façon refusés. 100 lignes
+ * suffisent donc tant que moins de 100 applications sont enregistrées : elles ne
+ * le sont que par un script d'administration local.
+ */
 export function activeGrants(sql: SQL, userId: string): Promise<GrantRow[]> {
   return sql`
     SELECT g.id, c.name AS app_name, g.scope, g.created_at
     FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id
     WHERE g.user_id = ${userId} AND g.revoked_at IS NULL
+      AND c.revoked_at IS NULL
     ORDER BY g.id DESC
     LIMIT 100`;
 }
@@ -284,5 +295,24 @@ export async function revokeGrant(
   if (revoked) return "revoked";
   const [known] = await sql`
     SELECT 1 FROM oauth_grants WHERE id = ${grantId} AND user_id = ${userId}`;
+  return known ? "already_revoked" : "unknown";
+}
+
+/**
+ * Désactive une application (`bun run oauth:revoke`, revue de la PR #27) : sa page,
+ * son échange de code et TOUS ses jetons sont refusés dès la requête suivante. Les
+ * accords des clients ne sont pas modifiés : c'est la ligne de l'application qui
+ * est relue. Rien ne la réactive (enregistrer une nouvelle application).
+ */
+export async function revokeClient(
+  sql: SQL,
+  clientId: string,
+): Promise<"revoked" | "already_revoked" | "unknown"> {
+  const [revoked] = await sql`
+    UPDATE oauth_clients SET revoked_at = now()
+    WHERE id = ${clientId} AND revoked_at IS NULL
+    RETURNING id`;
+  if (revoked) return "revoked";
+  const [known] = await sql`SELECT 1 FROM oauth_clients WHERE id = ${clientId}`;
   return known ? "already_revoked" : "unknown";
 }
