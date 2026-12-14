@@ -44,8 +44,9 @@ model User {
   role         UserRole @default(client)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  orders     Order[] @relation("OrderCustomer")
-  deliveries Order[] @relation("OrderCourier")
+  orders      Order[]      @relation("OrderCustomer")
+  deliveries  Order[]      @relation("OrderCourier")
+  oauthGrants OauthGrant[]
 
   @@map("users")
 }
@@ -164,4 +165,55 @@ model Partner {
 
   @@index([restaurantId])
   @@map("partners")
+}
+
+// Application tierce enregistrée (bloc 2, étape 12, D41) par un script
+// d'administration. `redirect_uri` est la SEULE adresse de retour acceptée, comparée
+// au caractère près. Le secret n'est gardé que haché (Argon2id, comme un mot de passe).
+model OauthClient {
+  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  name        String
+  redirectUri String   @map("redirect_uri")
+  secretHash  String   @map("secret_hash")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  grants OauthGrant[]
+
+  @@map("oauth_clients")
+}
+
+// Accord donné par un client à une application (D41, D42). Relu à chaque requête
+// d'un jeton délégué : `revoked_at` posé = jeton refusé à la requête suivante.
+model OauthGrant {
+  id        String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  clientId  String    @map("client_id") @db.Uuid
+  scope     String
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  client OauthClient @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  codes  OauthCode[]
+
+  // Liste des accords d'un client, du plus récent au plus ancien.
+  @@index([userId, id(sort: Desc)])
+  @@index([clientId])
+  @@map("oauth_grants")
+}
+
+// Code d'autorisation à usage unique (D41) : seule son empreinte SHA-256 est gardée,
+// 60 secondes de validité (`expires_at`), `used_at` posé à l'échange.
+model OauthCode {
+  id        String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  codeHash  String    @unique @map("code_hash")
+  grantId   String    @map("grant_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  grant OauthGrant @relation(fields: [grantId], references: [id], onDelete: Restrict)
+
+  @@index([grantId])
+  @@map("oauth_codes")
 }
