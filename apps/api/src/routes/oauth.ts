@@ -199,6 +199,7 @@ export function oauthRoutes(
           consentPage(request, {
             message:
               "Seul un compte client peut autoriser une application à lire ses commandes. Aucun accès n'a été donné.",
+            email,
           }),
           403,
         );

@@ -327,6 +327,14 @@ describe("la page d'autorisation (D41)", () => {
     }
     expect(await count("oauth_grants")).toBe(0);
   });
+
+  test("la page 403 réaffiche l'e-mail saisi, comme les pages 401 et 429, jamais le mot de passe", async () => {
+    await accountWithPassword("courier", "livreur+tag@example.test");
+    const res = await consent({ email: "livreur+tag@example.test" });
+    expect(res.status).toBe(403);
+    expect(res.text).toContain('value="livreur+tag@example.test"');
+    expect(res.text).not.toContain(PASSWORD);
+  });
 });
 
 describe("échanger le code contre un jeton (D41)", () => {
